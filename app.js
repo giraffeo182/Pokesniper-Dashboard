@@ -294,7 +294,10 @@ function lastReset(now = new Date()) {       // eBay's quota resets 07:00 UTC
   return r;
 }
 function renderQuota() {
-  const last = (S.results || []).find(r => r.api_left != null);
+  // the latest count is the run that finished last: the always-on server's
+  // runs start an hour before they're posted
+  const last = (S.results || []).filter(r => r.api_left != null)
+    .reduce((a, r) => (!a || new Date(r.finished || r.started) > new Date(a.finished || a.started) ? r : a), null);
   if (!last) { $("#q-num").textContent = "—"; $("#q-sub").textContent = "Shows after the first published run"; meter($("#q-meter"), 0); return; }
   const at = new Date(last.finished || last.started);
   const reset = at < lastReset();
