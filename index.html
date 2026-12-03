@@ -122,6 +122,9 @@ main { flex: 1; min-height: 0; display: flex; }
 .notice.info { background: var(--blue-bg); color: var(--blue); }
 .tool-run { margin-left: auto; flex: none; }
 .tool.off .tool-body, .tool.off .tool-foot { opacity: .45; }
+/* the ETB box only holds settings saved for every run (the always-on server's
+   too), so they stay bright when it's left out of this one */
+#rn-etb-tool.off .tool-body { opacity: 1; }
 .suffix input[type=checkbox] { accent-color: var(--accent); margin: 0; flex: none; }
 .suffix input:disabled { opacity: .45; }
 .ltypes { display: flex; flex-direction: column; gap: 6px; }
