@@ -710,8 +710,14 @@ input::placeholder { color: var(--faint); }
           </div>
           <div class="checks">
             <label class="check" title="Graded slabs (PSA, BGS, CGC…) are left out unless this is ticked. Saved for every run."><input type="checkbox" data-graded="etb_include_graded"> Include graded slabs</label>
+            <label class="check" title="Stamped finds are always emailed straight away. Ticked, you also hear from it when it finds nothing, so you know it's running. Runs from here or GitHub email after every run; the always-on server, as often as picked here."><input type="checkbox" id="etb-email-always"> Email even when nothing's found</label>
+            <select id="etb-email-every" style="width:auto" title="How often the always-on server emails when it finds nothing">
+              <option value="hourly">Every hour (~24 a day)</option>
+              <option value="full">Every full scan, 6-hourly (~4 a day)</option>
+              <option value="pass">Every 3-minute scan (~480 a day)</option>
+            </select>
           </div>
-          <span class="hint">Which promos to search, and whether to include graded slabs, saved for every run. Each promo is an eBay call per run.</span>
+          <span class="hint">Which promos to search, whether to include graded slabs, and when to email, saved for every run. Each promo is an eBay call per run.</span>
         </div>
         <div class="tool-foot"><span class="cost" id="rn-etb-cost"></span></div>
       </div>

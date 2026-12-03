@@ -441,11 +441,15 @@ function shared() {
   const s = S.settings || {};
   return {zip: s.ship_to_zip || "", tax: num(s.sales_tax_pct) ?? 0, off: new Set(s.exclude_languages || []), condOff: new Set(s.exclude_conditions || []),
           graded: {include_graded: s.include_graded === true, etb_include_graded: s.etb_include_graded === true},
-          grouped: s.grouped_search === true, etbOff: new Set(s.etb_off || [])};
+          grouped: s.grouped_search === true, etbOff: new Set(s.etb_off || []),
+          emailEvery: EMAIL_EVERY.includes(s.etb_email_every) ? s.etb_email_every : ""};
 }
+// settings.json etb_email_every: how often the always-on server emails when
+// it finds nothing ("" = only when something's found; auto_run.py, etb_loop.py)
+const EMAIL_EVERY = ["hourly", "full", "pass"];
 function changeShared(fn, note) {
   const w = shared();
-  SV.want = {zip: w.zip, tax: w.tax, off: new Set(w.off), condOff: new Set(w.condOff), graded: {...w.graded}, grouped: w.grouped, etbOff: new Set(w.etbOff)};
+  SV.want = {zip: w.zip, tax: w.tax, off: new Set(w.off), condOff: new Set(w.condOff), graded: {...w.graded}, grouped: w.grouped, etbOff: new Set(w.etbOff), emailEvery: w.emailEvery};
   fn(SV.want);
   SV.note = SV.note && SV.note !== note ? "run settings" : note;
   clearTimeout(SV.timer);
@@ -467,6 +471,7 @@ async function flushShared() {
       d.include_graded = w.graded.include_graded;
       d.etb_include_graded = w.graded.etb_include_graded;
       d.grouped_search = w.grouped;
+      if (w.emailEvery) d.etb_email_every = w.emailEvery; else delete d.etb_email_every;
       if (S.promos.length) d.etb_off = S.promos.map(p => p.key).filter(k => w.etbOff.has(k));
       return JSON.stringify(d, null, 2) + "\n";
     }, `Dashboard: ${note}`);
@@ -497,6 +502,9 @@ function renderRunShared() {
   // graded slabs: one tick per tool, left out unless ticked
   $$("[data-graded]").forEach(b => b.checked = w.graded[b.dataset.graded]);
   $("#rn-grouped").checked = w.grouped;
+  $("#etb-email-always").checked = !!w.emailEvery;
+  $("#etb-email-every").value = w.emailEvery || $("#etb-email-every").value;
+  $("#etb-email-every").classList.toggle("hidden", !w.emailEvery);
   $("#cond-dd-btn").classList.toggle("none", !condsOn.length);
   renderPricesAge();
   renderPromos();
@@ -528,6 +536,16 @@ $$("[data-graded]").forEach(b => b.addEventListener("change", e => {
   changeShared(w => { w.graded[key] = e.target.checked; },
     `${tool}: ${e.target.checked ? "include" : "leave out"} graded slabs`);
 }));
+const EMAIL_EVERY_NOTE = {hourly: "every hour", full: "every full scan", pass: "every scan"};
+$("#etb-email-always").addEventListener("change", e => {
+  const v = e.target.checked ? $("#etb-email-every").value : "";
+  changeShared(w => { w.emailEvery = v; },
+    `ETB Scanner: ${v ? "email " + EMAIL_EVERY_NOTE[v] + ", even when nothing's found" : "email only when something's found"}`);
+});
+$("#etb-email-every").addEventListener("change", e => {
+  changeShared(w => { w.emailEvery = e.target.value; },
+    `ETB Scanner: email ${EMAIL_EVERY_NOTE[e.target.value]}, even when nothing's found`);
+});
 $("#rn-grouped").addEventListener("change", e => {
   changeShared(w => { w.grouped = e.target.checked; },
     `Card Hunter: ${e.target.checked ? "grouped searches" : "one search per query"}`);
