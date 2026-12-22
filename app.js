@@ -2316,10 +2316,11 @@ $("#cc-sort").onchange = e => {
 
 /* ================================================================== TRADES */
 // Cards and cash you traded, in trades.json on main, newest first:
-//   {"trades": [{"id", "date": "2026-12-19", "note", "counter": true,
+//   {"trades": [{"id", "date": "2026-12-19", "note", "counter": true, "pct": 80,
 //                "gave": {"cards": [card], "cash": 0}, "got": {"cards": [card], "cash": 0}}]}
 //   card: {"name", "number", "set", "key", "id", "market", "paid", "from", "copy"}
-// Prices are kept as they were at the trade. "from": picked from Card Counter;
+// "pct": the share of market the vendor took your cards at (theirs go at full
+// market). Prices are kept as they were at the trade. "from": picked from Card Counter;
 // "counter": the trade changed Card Counter (took those out, put in the ETB
 // promos you got), and "copy" is the price that copy has or had in there.
 const TR = {data: null, error: "", loading: null, draft: store.get("tradeDraft", null), all: null, saving: false,
@@ -2338,7 +2339,13 @@ function trCalc(t) {
     gave: trSum(gave.cards, "market") + (gave.cash || 0), got: trSum(got.cards, "market") + (got.cash || 0),
     noGave: missing(gave, "market"), noGot: missing(got, "market"),
   };
-  x.diff = x.noGave || x.noGot ? null : x.got - x.gave;
+  // your cards at the vendor's rate, cash at face value: what you got is
+  // measured against that. rate: the share of market you really got for them
+  const cards = trSum(gave.cards, "market");
+  x.pct = t.pct ?? 100;
+  x.credit = cents(cards * x.pct / 100) + (gave.cash || 0);
+  x.diff = x.noGave || x.noGot ? null : x.got - x.credit;
+  x.rate = x.diff == null || !cards || !trHas(got) ? null : Math.round((x.got - (gave.cash || 0)) / cards * 100);
   x.ahead = x.noPaid || x.noGot ? null : x.got - x.paid;
   // what each card you got cost you: what you'd paid for your side, less any
   // cash you got back, split by what the cards are worth
@@ -2356,7 +2363,7 @@ const trHas = s => s.cards.length > 0 || s.cash > 0;
 
 function trClean(d) {
   const side = s => ({cards: (Array.isArray(s?.cards) ? s.cards : []).filter(c => c && c.name), cash: num(s?.cash) || 0});
-  return {...d, gave: side(d.gave), got: side(d.got)};
+  return {...d, pct: num(d.pct) ?? 100, gave: side(d.gave), got: side(d.got)};
 }
 const trParse = text => ((text ? JSON.parse(text).trades : null) || []).filter(t => t && t.id).map(trClean);
 async function loadTrades() {
@@ -2423,8 +2430,10 @@ function trNums(t) {
   const cell = (l, v, sub, tip, cls = "") => `<div class="${cls}" title="${tip}"><span class="l">${l}</span><b>${v}</b>${sub}</div>`;
   return cell("You paid", money(x.paid), miss(x.noPaid, "price paid"), "What the cards you gave had cost you, plus any cash you put in")
     + cell("Gave, at market", money(x.gave), miss(x.noGave, "market price"), "Market value of the cards you gave, plus any cash you put in")
+    + (x.pct === 100 ? "" : cell(`Trade value (${x.pct}%)`, money(x.credit), "", `Your cards at the ${x.pct}% of market the vendor gave you, plus any cash you put in`))
     + cell("Got, at market", money(x.got), miss(x.noGot, "market price"), "Market value of the cards you got, plus any cash you got")
-    + cell("Market difference", signed(x.diff), "", "Market value you got, minus market value you gave")
+    + cell("Difference", signed(x.diff), x.rate == null ? "" : `<span class="sub">you got ${x.rate}% of market</span>`,
+      `Market value you got, minus ${x.pct === 100 ? "market value you gave" : "the trade value of what you gave"}`)
     + cell("Profit", signed(x.ahead), "", "Market value you got, minus what you had paid", "show");
 }
 function trRow(t) {
@@ -2445,10 +2454,10 @@ function renderTradeStats() {
   patch($("#tr-stats"), all.length ? [
     stat("Trades", all.length.toLocaleString(), `${plural(TR.data.reduce((t, x) => t + x.gave.cards.length, 0), "card")} given, ${TR.data.reduce((t, x) => t + x.got.cards.length, 0).toLocaleString()} got`),
     stat("You paid", money(sum("paid")), "for what you gave, cash included"),
-    stat("Gave, at market", money(sum("gave")), "when you traded"),
+    stat("Gave, at market", money(sum("gave")), all.some(x => x.pct !== 100) ? `trade value ${money(sum("credit"))}` : "when you traded"),
     stat("Got, at market", money(sum("got")), "when you traded"),
     stat("Profit", known.length ? signed(sum("ahead", known)) : "—",
-      [even.length ? `at market ${signed(sum("diff", even))}` : "", out ? `${plural(out, "trade")} left out: a price is missing` : ""].filter(Boolean).join(" · ") || "got at market, minus what you paid", "show"),
+      [even.length ? `against trade value ${signed(sum("diff", even))}` : "", out ? `${plural(out, "trade")} left out: a price is missing` : ""].filter(Boolean).join(" · ") || "got at market, minus what you paid", "show"),
   ].join("") : "");
 }
 function renderTrades() {
@@ -2496,6 +2505,9 @@ const trOld = () => TR.data?.find(t => t.id === TR.draft?.id) || null;
 function renderDraftSums() {
   const d = TR.draft, ready = trHas(d.gave) && trHas(d.got);
   $("#tr-nums").innerHTML = trNums(d);
+  const pct = d.pct ?? 100;
+  for (const b of $$("#tr-pcts button")) b.classList.toggle("active", +b.dataset.pct === pct);
+  if (document.activeElement !== $("#tr-pct")) $("#tr-pct").value = pct;
   const would = trChange(trOld(), {...trFinal(), counter: true}), any = trOps({...d, counter: true}).length > 0;
   $("#tr-counter-l").classList.toggle("hidden", !any);
   $("#tr-counter").checked = d.counter;
@@ -2508,7 +2520,7 @@ function renderDraftSums() {
 const trChanged = side => { trKeep(); if (side) renderDraftCards(side); renderDraftSums(); };
 function trOpen(t) {
   TR.draft = t ? JSON.parse(JSON.stringify(t))
-    : {id: Date.now().toString(36), date: trToday(), note: "", counter: true, gave: {cards: [], cash: 0}, got: {cards: [], cash: 0}};
+    : {id: Date.now().toString(36), date: trToday(), note: "", counter: true, pct: store.get("tradePct", 80), gave: {cards: [], cash: 0}, got: {cards: [], cash: 0}};
   trKeep(); renderTrades();
   $("#tr-edit").scrollIntoView({block: "nearest"});
 }
@@ -2650,6 +2662,14 @@ for (const side of SIDES) {
 }
 $("#tr-date").addEventListener("change", e => { if (TR.draft && e.target.value) { TR.draft.date = e.target.value; trKeep(); } });
 $("#tr-note").addEventListener("input", e => { if (TR.draft) { TR.draft.note = e.target.value; trKeep(); } });
+// the vendor's rate; the next trade starts at the last one picked
+function trSetPct(n) {
+  if (!TR.draft || !(n >= 1 && n <= 200)) return;
+  TR.draft.pct = n; store.set("tradePct", n); trChanged();
+}
+$("#tr-pcts").addEventListener("click", e => { const b = e.target.closest("[data-pct]"); if (b) { trSetPct(+b.dataset.pct); $("#tr-pct").value = b.dataset.pct; } });
+$("#tr-pct").addEventListener("input", e => trSetPct(parseFloat(e.target.value)));
+$("#tr-pct").addEventListener("change", e => { e.target.value = TR.draft?.pct ?? 100; });
 $("#tr-counter").addEventListener("change", e => { TR.draft.counter = e.target.checked; trChanged(); });
 $("#tr-new").onclick = () => trOpen(null);
 $("#tr-save").onclick = trSave;
