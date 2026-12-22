@@ -564,6 +564,14 @@ input::placeholder { color: var(--faint); }
 .tr-sides .cc-paid i { position: relative; display: inline-flex; }
 .tr-sides .cc-paid i > span { position: absolute; left: 8px; top: 50%; transform: translateY(-50%); color: var(--faint); pointer-events: none; font-size: 14px; font-style: normal; }
 .tr-sides .cc-paid > i > input { font-style: normal; }
+.tr-photos { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.tr-photo { position: relative; }
+.tr-photo > [data-photo] { display: grid; place-items: center; width: 84px; height: 84px; padding: 0; overflow: hidden; border: 1px solid var(--border-2); border-radius: 8px; background: var(--panel-3); color: var(--muted); font: inherit; font-size: 11px; cursor: zoom-in; }
+.tr-photo img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.tr-photo > .cc-x { position: absolute; top: 4px; right: 4px; background: var(--panel); }
+#ph { cursor: zoom-out; }
+#ph img { max-width: 100%; max-height: calc(100vh - 32px); max-height: calc(100dvh - 32px); min-height: 0; border-radius: 8px; }
+#ph .btn { position: fixed; top: 16px; right: 16px; background: var(--panel); }
 .tr-nums { grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); text-align: left; background: var(--panel-2); border-radius: 8px; padding: 8px 10px; }
 .tr-edit .tr-nums { background: var(--panel); }
 .cc-list .empty { padding: 40px 20px; }
@@ -1121,6 +1129,7 @@ input::placeholder { color: var(--faint); }
             <div class="seg" id="tr-pcts"><button data-pct="70">70%</button><button data-pct="80">80%</button><button data-pct="85">85%</button><button data-pct="90">90%</button><button data-pct="100">Full market</button></div>
             <label class="suffix">or <input type="number" id="tr-pct" min="1" max="200" step="1" inputmode="decimal" style="width:66px" aria-label="Vendor's rate, % of market"> %</label>
           </div>
+          <div class="tr-photos" id="tr-photos"></div>
           <div class="cc-nums tr-nums" id="tr-nums"></div>
           <div class="cdb-row">
             <label class="suffix" id="tr-counter-l" title="Takes the cards you gave out of Card Counter, and puts in any ETB promo you got with what it cost you"><input type="checkbox" id="tr-counter"><span id="tr-counter-t">Update Card Counter</span></label>
@@ -1130,6 +1139,7 @@ input::placeholder { color: var(--faint); }
           </div>
         </div>
         <div id="tr-list"></div>
+        <input type="file" id="tr-file" accept="image/*" multiple hidden>
       </div>
     </div>
   </section>
@@ -1250,6 +1260,9 @@ input::placeholder { color: var(--faint); }
   </div>
 </div>
 
+<div class="modal hidden" id="ph" role="dialog" aria-modal="true" aria-label="Picture of the trade">
+  <img id="ph-img" alt="Picture of the trade"><button class="btn sm" id="ph-close">Close</button>
+</div>
 <div class="modal hidden" id="cd" role="dialog" aria-modal="true" aria-labelledby="cd-name">
   <div class="modal-box cd-box">
     <button class="btn ghost icon cd-close" id="cd-close" title="Close (Esc)">

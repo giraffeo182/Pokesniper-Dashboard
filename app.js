@@ -95,8 +95,8 @@ function b64decode(b64) {
   const bin = atob(b64.replace(/\s/g, ""));
   return new TextDecoder().decode(Uint8Array.from(bin, c => c.charCodeAt(0)));
 }
-function b64encode(text) {
-  const bytes = new TextEncoder().encode(text);
+const b64encode = text => b64bytes(new TextEncoder().encode(text));
+function b64bytes(bytes) {
   let bin = "";
   for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
   return btoa(bin);
@@ -130,7 +130,7 @@ async function gh(path, {method = "GET", body, raw = false} = {}) {
     throw new GhError(msg, res.status);
   }
   if (res.status === 204 || res.status === 202) return null;
-  return raw ? res.text() : res.json();
+  return raw === "blob" ? res.blob() : raw ? res.text() : res.json();
 }
 const repoPath = p => `/repos/${S.repo}${p}`;
 // Runs, Run now, Cancel and the workflow file: in the runner repo, which may be another one
@@ -2323,7 +2323,8 @@ $("#cc-sort").onchange = e => {
 // market). Prices are kept as they were at the trade. "from": picked from Card Counter;
 // "counter": the trade changed Card Counter (took those out, put in the ETB
 // promos you got), and "copy" is the price that copy has or had in there.
-const TR = {open: new Set(store.get("tradeOpen", [])), rates: new Map(), was: new Map(), rating: false, data: null, error: "", loading: null, draft: store.get("tradeDraft", null), all: null, saving: false,
+// "photos": your pictures of it, each a path in trade_photos/ on main.
+const TR = {pics: new Map(), adding: "", open: new Set(store.get("tradeOpen", [])), rates: new Map(), was: new Map(), rating: false, data: null, error: "", loading: null, draft: store.get("tradeDraft", null), all: null, saving: false,
             find: {gave: {hits: [], idx: 0, busy: false}, got: {hits: [], idx: 0, busy: false}}};
 const SIDES = ["gave", "got"];
 const trDay = iso => new Date(iso + "T12:00:00").toLocaleDateString([], {month: "short", day: "numeric", year: "numeric"});
@@ -2363,7 +2364,8 @@ const trHas = s => s.cards.length > 0 || s.cash > 0;
 
 function trClean(d) {
   const side = s => ({cards: (Array.isArray(s?.cards) ? s.cards : []).filter(c => c && c.name), cash: num(s?.cash) || 0});
-  return {...d, pct: num(d.pct) ?? 100, gave: side(d.gave), got: side(d.got)};
+  const photos = (Array.isArray(d.photos) ? d.photos : []).filter(p => /^trade_photos\/[\w-]+\.jpg$/.test(p));
+  return {...d, photos: photos.length ? photos : undefined, pct: num(d.pct) ?? 100, gave: side(d.gave), got: side(d.got)};
 }
 const trParse = text => ((text ? JSON.parse(text).trades : null) || []).filter(t => t && t.id).map(trClean);
 async function loadTrades() {
@@ -2415,6 +2417,107 @@ function trApply(ops) {
   ccSave("a trade"); ccFlush();
 }
 
+// --- pictures: private like the rest, so each is fetched with the token and
+// shown from memory (TR.pics: path -> its blob: address, or null while it's coming)
+const PHOTO_MAX = 1600;       // px, the long side
+// Drawn again as a JPEG: smaller, turned the right way up, and without what the
+// camera wrote into the file (where it was taken, which phone).
+async function photoJpeg(file) {
+  const img = new Image(), url = URL.createObjectURL(file);
+  try {
+    img.src = url;
+    await img.decode().catch(() => { throw new Error(`This browser can't open ${file.name || "that file"}. Try a JPEG or PNG.`); });
+    const k = Math.min(1, PHOTO_MAX / Math.max(img.naturalWidth, img.naturalHeight)), c = document.createElement("canvas");
+    c.width = Math.max(1, Math.round(img.naturalWidth * k)); c.height = Math.max(1, Math.round(img.naturalHeight * k));
+    const g = c.getContext("2d");
+    g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height);
+    g.drawImage(img, 0, 0, c.width, c.height);
+    const blob = await new Promise(r => c.toBlob(r, "image/jpeg", .85));
+    if (!blob) throw new Error("Couldn't read that picture.");
+    return blob;
+  } finally { URL.revokeObjectURL(url); }
+}
+async function photoUpload(id, file) {
+  const blob = await photoJpeg(file), content = b64bytes(new Uint8Array(await blob.arrayBuffer()));
+  const path = `trade_photos/${String(id).replace(/[^\w-]/g, "")}-${crypto.randomUUID().slice(0, 8)}.jpg`;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await gh(contentsPath(path), {method: "PUT", body: {message: "Dashboard: a trade's picture", content, branch: "main"}});
+      break;
+    } catch (e) { if (e.status !== 409 || attempt > 1) throw e; }      // something else saved at that moment
+  }
+  TR.pics.set(path, URL.createObjectURL(blob));
+  return path;
+}
+// Pictures no trade has any more. One that can't be deleted is only left behind.
+async function photoDrop(paths) {
+  for (const path of paths) for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const {sha} = await gh(contentsPath(path, "main"));
+      await gh(contentsPath(path), {method: "DELETE", body: {message: "Dashboard: remove a trade's picture", sha, branch: "main"}});
+      break;
+    } catch (e) { if (e.status !== 409) break; }
+  }
+}
+function photoLoad(root) {
+  for (const el of $$("[data-photo]", root)) {
+    const path = el.dataset.photo;
+    if (TR.pics.has(path)) continue;
+    TR.pics.set(path, null);
+    gh(contentsPath(path, "main"), {raw: "blob"}).then(b => {
+      const url = URL.createObjectURL(new Blob([b], {type: "image/jpeg"}));
+      TR.pics.set(path, url);
+      for (const x of $$("[data-photo]")) if (x.dataset.photo === path) x.innerHTML = photoImg(path);
+    }).catch(() => {
+      TR.pics.delete(path);           // tried again the next time it's drawn
+      for (const x of $$("[data-photo]")) if (x.dataset.photo === path) x.textContent = "Couldn't load";
+    });
+  }
+}
+const photoImg = path => TR.pics.get(path) ? `<img src="${TR.pics.get(path)}" alt="">` : "";
+const photoRow = (t, edit) => `${(t.photos || []).map((p, i) => `<div class="tr-photo"><button data-photo="${p}" title="See it bigger" aria-label="Picture ${i + 1}, see it bigger">${photoImg(p)}</button>${
+    edit ? `<button class="cc-x" data-photo-out="${i}" title="Remove this picture" aria-label="Remove picture ${i + 1}">${XMARK}</button>` : ""}</div>`).join("")}
+  <button class="btn sm" data-photo-add ${TR.adding ? "disabled" : ""}>${TR.adding === t.id ? "Adding…" : "Add picture"}</button>`;
+let photoFor = null;          // the trade the file picker is open for
+function photoPick(t) { photoFor = t.id; $("#tr-file").value = ""; $("#tr-file").click(); }
+$("#tr-file").addEventListener("change", async e => {
+  const id = photoFor, files = [...e.target.files], added = [];
+  if (!files.length || !id || TR.adding) return;
+  const drafting = TR.draft?.id === id;
+  TR.adding = id; renderTrades();
+  try {
+    let bad = null;
+    for (const f of files) try { added.push(await photoUpload(id, f)); } catch (err) { bad = err; if (err.status != null) break; }
+    if (added.length && drafting) {
+      // kept with the draft; saved with the trade, or deleted if it's cancelled
+      if (TR.draft?.id === id) {
+        TR.draft.photos = [...(TR.draft.photos || []), ...added]; TR.draft.uploaded = [...(TR.draft.uploaded || []), ...added];
+        trKeep();
+      } else photoDrop(added);
+    } else if (added.length) {
+      const r = await saveFile("trades.json", text => {
+        const list = trParse(text), t = list.find(x => x.id === id);
+        if (!t) throw new Error("That trade isn't there any more.");
+        t.photos = [...new Set([...(t.photos || []), ...added])];
+        return JSON.stringify({trades: list}, null, 2) + "\n";
+      }, "Dashboard: a trade's picture").catch(err => { photoDrop(added); throw err; });
+      TR.data = trParse(r.text); trRatesOn();
+      toast(added.length === 1 ? "Picture added" : `${added.length} pictures added`, "", "good");
+    }
+    if (bad) throw bad;
+  } catch (err) {
+    if (err.status !== 401) toast("Couldn't add the picture", err.message, "bad");
+  } finally { TR.adding = ""; renderTrades(); }
+});
+function photoOpen(path) {
+  if (!TR.pics.get(path)) return;
+  $("#ph-img").src = TR.pics.get(path);
+  $("#ph").classList.remove("hidden"); $("#ph-close").focus();
+}
+const photoClose = () => $("#ph").classList.add("hidden");
+$("#ph").addEventListener("click", photoClose);
+document.addEventListener("keydown", e => { if (e.key === "Escape") photoClose(); });
+
 // --- the list
 function trLine(c, side, cost) {
   const img = c.id ? `<img loading="lazy" src="${tcgImg(c.id)}" alt="">` : `<div class="noimg"></div>`;
@@ -2461,6 +2564,7 @@ function trRow(t) {
       <div><span class="l">You gave</span>${t.gave.cards.map(c => trLine(c, "gave")).join("")}${trCashLine(t.gave.cash)}</div>
       <div><span class="l">You got</span>${t.got.cards.map((c, i) => trLine(c, "got", x.cost[i])).join("")}${trCashLine(t.got.cash)}</div>
     </div>
+    <div class="tr-photos">${photoRow(t)}</div>
     ${t.gave.cards.length ? trRateRow(x.pct) : ""}
     <div class="cc-nums tr-nums">${trNums(t)}</div></div>`;
 }
@@ -2489,6 +2593,7 @@ function renderTrades() {
   $("#tr-all").textContent = TR.data.every(t => TR.open.has(t.id)) ? "Collapse all" : "Expand all";
   patch($("#tr-list"), TR.data.filter(t => t.id !== TR.draft?.id).map(trRow).join("") ||
     (TR.draft ? "" : `<div class="empty"><div>No trades yet.<br><span class="muted">New trade: pick what you gave from Card Counter, then what you got.</span></div></div>`));
+  photoLoad($("#tr-list"));
 }
 
 // --- writing one
@@ -2497,6 +2602,7 @@ function renderDraft() {
   const d = TR.draft;
   $("#tr-edit").classList.toggle("hidden", !d);
   if (!d) return;
+  renderDraftPhotos();
   // something finished loading while you're in it: leave the boxes alone
   if ($("#tr-edit").contains(document.activeElement)) {
     if (document.activeElement.id === "tr-gave-search") trFind("gave");
@@ -2506,6 +2612,7 @@ function renderDraft() {
   for (const s of SIDES) { $(`#tr-${s}-cash`).value = d[s].cash || ""; renderDraftCards(s); }
   renderDraftSums();
 }
+function renderDraftPhotos() { patch($("#tr-photos"), photoRow(TR.draft, true)); photoLoad($("#tr-photos")); }
 function renderDraftCards(side) {
   const box = (i, k, v, label) => `<label class="cc-paid">${label}<i><span>$</span><input type="number" min="0" step="0.01" inputmode="decimal" placeholder="0.00" value="${v ?? ""}" data-i="${i}" data-k="${k}"></i></label>`;
   $(`#tr-${side}-cards`).innerHTML = TR.draft[side].cards.map((c, i) => `<div class="tr-line">
@@ -2516,7 +2623,7 @@ function renderDraftCards(side) {
 }
 // a draft as it'd be saved
 function trFinal() {
-  const {editing, ...t} = TR.draft, cost = trCalc(t).cost;
+  const {editing, uploaded, ...t} = TR.draft, cost = trCalc(t).cost;
   return {...t, date: t.date || trToday(), note: (t.note || "").trim(),
     got: {...t.got, cards: t.got.cards.map((c, i) => ({...c, copy: cost[i]}))}};
 }
@@ -2532,18 +2639,21 @@ function renderDraftSums() {
   $("#tr-counter").checked = d.counter;
   $("#tr-counter-t").textContent = "Update Card Counter" + (would.length ? `: ${trChangeText(would)}` : "");
   const b = $("#tr-save");
-  b.disabled = !ready || TR.saving || !TR.data || !CC.data;
+  b.disabled = !ready || TR.saving || TR.adding === d.id || !TR.data || !CC.data;
   b.textContent = TR.saving ? "Saving…" : "Save trade";
   b.title = ready ? "" : "Put a card or cash on both sides first";
 }
 const trChanged = side => { trKeep(); if (side) renderDraftCards(side); renderDraftSums(); };
+// pictures added to a draft that's thrown away go with it
+const trDropDraft = () => { if (TR.draft?.uploaded) photoDrop(TR.draft.uploaded); };
 function trOpen(t) {
+  trDropDraft();
   TR.draft = t ? JSON.parse(JSON.stringify(t))
     : {id: Date.now().toString(36), date: trToday(), note: "", counter: true, pct: store.get("tradePct", 80), gave: {cards: [], cash: 0}, got: {cards: [], cash: 0}};
   trKeep(); renderTrades();
   $("#tr-edit").scrollIntoView({block: "nearest"});
 }
-function trClose() { TR.draft = null; trKeep(); renderTrades(); }
+function trClose() { trDropDraft(); TR.draft = null; trKeep(); renderTrades(); }
 async function trWrite(id, t, message) {
   const r = await saveFile("trades.json", text => {
     const list = trParse(text).filter(x => x.id !== id);
@@ -2585,13 +2695,15 @@ async function trRate(t, n) {
   }
 }
 async function trSave() {
-  if (TR.saving || !TR.draft || !TR.data || !CC.data) return;
+  if (TR.saving || !TR.draft || TR.adding === TR.draft.id || !TR.data || !CC.data) return;
   const old = trOld(), t = trFinal(), ops = trChange(old, t);
+  const gone = [...new Set([...(old?.photos || []), ...(TR.draft.uploaded || [])])].filter(p => !t.photos?.includes(p));
   TR.saving = true; renderDraftSums();
   try {
     await trWrite(t.id, t, old ? "edit a trade" : "add a trade");
     TR.draft = null; trKeep();
     trApply(ops);
+    photoDrop(gone);
     toast("Trade saved", ops.length ? `Card Counter: ${trChangeText(ops, true)}` : "", "good");
   } catch (e) {
     if (e.status !== 401) toast("Couldn't save the trade", e.message, "bad");
@@ -2607,6 +2719,7 @@ async function trDelete(t) {
   try {
     await trWrite(t.id, null, "delete a trade");
     if (back) trApply(undo);
+    photoDrop(t.photos || []);
     toast("Trade deleted", back ? `Card Counter: ${trChangeText(undo, true)}` : "");
   } catch (e) { if (e.status !== 401) toast("Couldn't delete the trade", e.message, "bad"); }
   renderTrades();
@@ -2725,9 +2838,15 @@ $("#tr-new").onclick = () => trOpen(null);
 $("#tr-save").onclick = trSave;
 $("#tr-cancel").onclick = () => {
   const d = TR.draft;
-  if ((trOld() || trHas(d.gave) || trHas(d.got)) && !confirm(trOld() ? "Leave this trade as it was?" : "Throw this trade away?")) return;
+  if ((trOld() || trHas(d.gave) || trHas(d.got) || d.photos?.length) && !confirm(trOld() ? "Leave this trade as it was?" : "Throw this trade away?")) return;
   trClose();
 };
+$("#tr-photos").addEventListener("click", e => {
+  const out = e.target.closest("[data-photo-out]"), pic = e.target.closest("[data-photo]");
+  if (out) { TR.draft.photos.splice(+out.dataset.photoOut, 1); trKeep(); renderDraftPhotos(); }
+  else if (pic) photoOpen(pic.dataset.photo);
+  else if (e.target.closest("[data-photo-add]")) photoPick(TR.draft);
+});
 const trFolds = () => { store.set("tradeOpen", [...TR.open]); renderTrades(); };
 $("#tr-all").onclick = () => {
   const all = (TR.data || []).map(t => t.id);
@@ -2746,6 +2865,8 @@ $("#tr-list").addEventListener("click", e => {
     if (TR.draft && !confirm("Throw away the trade you're writing?")) return;
     trOpen(t);
   } else if (e.target.closest("[data-tr-del]")) trDelete(t);
+  else if (e.target.closest("[data-photo]")) photoOpen(e.target.closest("[data-photo]").dataset.photo);
+  else if (e.target.closest("[data-photo-add]")) photoPick(t);
   else if (e.target.closest("[data-rate]")) trRate(t, +e.target.closest("[data-rate]").dataset.rate);
 });
 $("#tr-list").addEventListener("change", e => {
