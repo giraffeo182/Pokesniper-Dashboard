@@ -651,7 +651,7 @@ function runDot(r) {
   if (r.status !== "completed") return "run";
   return r.conclusion === "success" ? "ok" : r.conclusion === "cancelled" ? "stop" : "fail";
 }
-const runLabel = r => isPricesRun(r) ? "Refresh prices" : r.event === "workflow_dispatch" ? "Manual" : r.event === "schedule" ? "Scheduled" : r.event;
+const runLabel = r => isPricesRun(r) ? "Refresh prices" : r.event === "workflow_dispatch" ? "Manual" : r.event === "schedule" ? "Scheduled" : r.event === "push" ? "Hourly" : r.event;
 const runTime = r => new Date(r.run_started_at || r.created_at);
 const resultFor = r => (S.results || []).find(x => x.run_id === r.id);
 
@@ -783,13 +783,13 @@ document.addEventListener("click", e => {
 
 /* ---- next scheduled run (Run tab card) */
 function renderNext() {
-  const sch = parseSchedule(S.yml);
+  const sch = curSchedule();
   const s = $("#nx-summary"), n = $("#nx-next");
   if (!sch.ok) { s.textContent = "Couldn't read the schedule"; n.textContent = ""; return; }
   if (sch.paused) { s.textContent = "Paused — only Run now starts runs."; n.textContent = ""; return; }
   s.textContent = sch.every ? describeEvery(sch) : "Custom schedule";
   const next = nextRun(sch);
-  n.textContent = next ? `Next: ${fmtDay(next)} ${fmtClock(next)} (${fmtIn(next - Date.now())}), if GitHub is on time.` : "";
+  n.textContent = next ? `Next: ${fmtDay(next)} ${fmtClock(next)} (${fmtIn(next - Date.now())})${sch.hourly ? "" : ", if GitHub is on time"}.` : "";
 }
 
 /* ================================================================== RESULTS */
@@ -807,7 +807,7 @@ function runBadges(r) {
   return b.join("");
 }
 // "scheduled", "manual" (both GitHub) or "PC · Card Hunter"
-const runKind = r => r.event === "workflow_dispatch" ? "manual" : r.event === "schedule" ? "scheduled"
+const runKind = r => r.event === "workflow_dispatch" ? "manual" : r.event === "schedule" ? "scheduled" : r.event === "push" ? "hourly"
   : r.event === "pc" ? `PC · ${r.tool || "run"}` : r.event;
 function recentRuns(hours = 24) { return (S.results || []).filter(r => Date.now() - Date.parse(r.started) < hours * 3600e3); }
 
@@ -1106,7 +1106,7 @@ function renderCards() {
   $("#c-sort").value = Cd.sort;
   const on = all.filter(c => c.enabled);
   $("#c-count").textContent = `${on.length} of ${all.length} cards hunting` + (list.length !== all.length ? ` · ${list.length} shown` : "");
-  const perDay = runsPerDay(parseSchedule(S.yml));
+  const perDay = runsPerDay(curSchedule());
   const daily = scheduledCalls(on) * perDay;
   $("#c-budget").innerHTML = perDay
     ? `≈ ${scheduledCalls(on).toLocaleString()} eBay calls a run · <span class="${daily > EBAY_DAILY ? "bad-t" : daily > EBAY_DAILY * .8 ? "warn-t" : ""}">${Math.round(daily).toLocaleString()} a day</span> of ${EBAY_DAILY.toLocaleString()}`
@@ -1945,7 +1945,7 @@ function shownWhere(on) {
 $("#cs-on").onclick = () => {
   if (PE) return presetPick(shownPresetKeys(), true);
   const cards = shownWhere(false);
-  const perDay = runsPerDay(parseSchedule(S.yml)) || 1;
+  const perDay = runsPerDay(curSchedule()) || 1;
   if (cards.length > 25 && !confirm(`Hunt all ${cards.length} cards shown? That's about ${(cards.length * 2 * perDay).toLocaleString()} more eBay calls a day (you get ${EBAY_DAILY.toLocaleString()}).`)) return;
   huntCatalog(cards, true);
 };
@@ -2332,6 +2332,10 @@ async function pricesRefreshed(r) {
 /* ================================================================== SCHEDULE */
 const SCHED_RE = /(  # --- schedule start ---\r?\n)([\s\S]*?)(  # --- schedule end ---)/;
 const EVERY = [2, 3, 4, 6, 8, 12, 24];
+/* "Every hour" isn't GitHub's schedule: the always-on server starts those
+   runs, while settings.json has "hourly_hunter": true (hourly_hunter.py) */
+const HOURLY = {ok: true, paused: false, hourly: true, every: 1, startLocal: 0, minute: 7, hoursUtc: [...Array(24).keys()], crons: []};
+const curSchedule = () => S.settings?.hourly_hunter === true ? HOURLY : parseSchedule(S.yml);
 
 function expandHours(h) {
   if (h === "*") return [...Array(24).keys()];
@@ -2385,11 +2389,13 @@ function nextRun(sch) {
 }
 function runsPerDay(sch) { return !sch.ok || sch.paused ? 0 : sch.hoursUtc ? sch.hoursUtc.length : 6; }
 function describeEvery(sch) {
+  if (sch.hourly) return "Every hour, at 7 past";
   const first = localTimes(sch).sort((a, b) => a.getHours() * 60 + a.getMinutes() - (b.getHours() * 60 + b.getMinutes()))[0];
   return sch.every === 24 ? `Once a day at ${fmtClock(first)}` : `Every ${sch.every} hours, from ${fmtClock(first)}`;
 }
 /* Everything between the markers for the chosen schedule */
 function scheduleBlock(every, startLocal, minute = 17) {
+  if (every === 1) return "  # Off: runs start every hour another way (see push below). Pick another schedule on the dashboard to change it.\n";
   if (!every) return "  # Paused on the dashboard. Pick a schedule there to turn it back on.\n";
   const off = new Date().getTimezoneOffset();          // minutes to add to local for UTC
   const hours = new Set();
@@ -2414,7 +2420,7 @@ function scheduleFromForm() {
   return m ? S.yml.replace(SCHED_RE, `$1${block}$3`) : null;
 }
 function renderSchedule() {
-  const cur = parseSchedule(S.yml);
+  const cur = curSchedule();
   if (!SC.dirty) {
     SC.every = cur.paused ? 0 : cur.every ?? null;
     SC.start = cur.startLocal ?? 0;
@@ -2426,8 +2432,9 @@ function renderSchedule() {
   if (!cur.ok) { custom.classList.remove("hidden"); custom.textContent = "Couldn't find the schedule markers in the workflow file."; }
 
   const every = SC.every;
-  $("#sc-start-row").classList.toggle("hidden", !every);
-  if (every) {
+  const picksStart = every > 1;
+  $("#sc-start-row").classList.toggle("hidden", !picksStart);
+  if (picksStart) {
     $("#sc-start-label").textContent = every === 24 ? "Time" : "Runs start from";
     const opts = [...Array(every === 24 ? 24 : every).keys()];
     $("#sc-start").innerHTML = opts.map(h => {
@@ -2436,7 +2443,7 @@ function renderSchedule() {
       return `<option value="${h}" ${h === SC.start ? "selected" : ""}>${esc(times)}</option>`;
     }).join("");
   }
-  const preview = every ? parseSchedule(scheduleFromForm() || "") : every === 0 ? {ok: true, paused: true} : cur;
+  const preview = every === 1 ? HOURLY : every ? parseSchedule(scheduleFromForm() || "") : every === 0 ? {ok: true, paused: true} : cur;
   const times = preview.ok && preview.hoursUtc ? localTimes(preview).sort((a, b) => (a.getHours() * 60 + a.getMinutes()) - (b.getHours() * 60 + b.getMinutes())) : [];
   $("#sc-times").innerHTML = preview.paused ? `<span>Paused — only Run now starts runs</span>` :
     times.map(d => `<span>${esc(fmtClock(d))}</span>`).join("") || `<span class="muted">—</span>`;
@@ -2472,22 +2479,23 @@ $("#sc-save").onclick = async () => {
   const btn = $("#sc-save"), every = SC.every, start = SC.start;
   btn.disabled = true; btn.textContent = "Saving…";
   try {
-    const desc = every ? (every === 24 ? "once a day" : `every ${every} hours`) : "paused";
+    const desc = every ? (every === 24 ? "once a day" : every === 1 ? "every hour" : `every ${every} hours`) : "paused";
     const r = await saveFile(WORKFLOW_PATH, text => {
       if (!SCHED_RE.test(text)) throw new Error("The workflow file has no schedule markers.");
       return text.replace(SCHED_RE, `$1${scheduleBlock(every, start)}$3`);
     }, `Dashboard: schedule ${desc}`, S.runner || S.repo);
     S.yml = r.text; S.ymlSha = r.sha;
-    if (every) {
+    if (every || S.settings?.hourly_hunter) {
       const s = await saveFile("settings.json", text => {
         const d = JSON.parse(text || "{}");
-        d.cloud = {...(d.cloud || {}), auction_hours: every + 1};
+        d.hourly_hunter = every === 1;
+        if (every) d.cloud = {...(d.cloud || {}), auction_hours: every + 1};
         return JSON.stringify(d, null, 2) + "\n";
-      }, `Dashboard: report auctions ending within ${every + 1}h`);
+      }, `Dashboard: schedule ${desc}` + (every ? `, auctions ending within ${every + 1}h` : ""));
       S.settings = JSON.parse(s.text); S.settingsSha = s.sha; ST.dirty = false;
     }
     SC.dirty = false;
-    toast("Schedule saved", every ? "GitHub can take a few minutes to pick up a new schedule." : "Automatic runs are off until you pick a schedule.", "good");
+    toast("Schedule saved", every === 1 ? "The server starts a run at 7 past every hour." : every ? "GitHub can take a few minutes to pick up a new schedule." : "Automatic runs are off until you pick a schedule.", "good");
   } catch (e) {
     if (e.status !== 401) toast("Couldn't save the schedule", e.message, "bad");
   } finally {
