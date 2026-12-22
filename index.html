@@ -575,10 +575,30 @@ body:has(#ph:not(.hidden)) { overflow: hidden; }
 #ph .btn { position: fixed; top: 16px; right: 16px; background: var(--panel); }
 .tr-nums { grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); text-align: left; background: var(--panel-2); border-radius: 8px; padding: 8px 10px; }
 .tr-edit .tr-nums { background: var(--panel); }
+/* purchases: the steps a package goes through, a dot each on one line */
+.pu-items { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 8px 24px; }
+.pu-items .tr-line { margin-top: 0; }
+.pu-num { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; user-select: all; -webkit-user-select: all; }
+.pu-steps { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); max-width: 640px; }
+.pu-steps button { position: relative; display: flex; flex-direction: column; align-items: center; gap: 3px; min-height: 62px; padding: 6px 2px; border: 0; background: none; color: var(--muted); font: inherit; font-size: 12px; line-height: 1.25; text-align: center; cursor: pointer; }
+.pu-steps button::before { content: ""; position: absolute; top: 13px; left: calc(-50% + 8px); width: calc(100% - 16px); height: 2px; background: var(--border-2); }
+.pu-steps button:first-child::before { display: none; }
+.pu-steps button.done::before { background: var(--good); }
+.pu-steps i { position: relative; width: 16px; height: 16px; border-radius: 50%; border: 2px solid var(--border-2); background: var(--panel); }
+.pu-steps .done i { background: var(--good); border-color: var(--good); }
+.pu-steps .now i { box-shadow: 0 0 0 4px var(--good-bg); }
+.pu-steps button:hover i { border-color: var(--good); }
+.pu-steps b { font-weight: 500; }
+.pu-steps .now b { font-weight: 650; color: var(--text); }
+.pu-steps small { font-size: 11px; }
+#pu-cards .cc-paid i { position: relative; display: inline-flex; font-style: normal; }
+#pu-extra-l i { position: relative; display: inline-flex; font-style: normal; }
+#pu-cards .cc-paid i > span, #pu-extra-l i > span { position: absolute; left: 8px; top: 50%; transform: translateY(-50%); color: var(--faint); pointer-events: none; font-size: 14px; }
+#pu-extra { width: 92px; padding-left: 18px; text-align: right; }
 .cc-list .empty { padding: 40px 20px; }
 @media (max-width: 900px) {
-  #view-counter .cdb, #view-trades .cdb { overflow: visible; flex: none; }
-  #view-counter .cdb-body, #view-trades .cdb-body { flex: none; overflow: visible; }
+  #view-counter .cdb, #view-trades .cdb, #view-purchases .cdb { overflow: visible; flex: none; }
+  #view-counter .cdb-body, #view-trades .cdb-body, #view-purchases .cdb-body { flex: none; overflow: visible; }
   .cc-row { grid-template-columns: 50px minmax(0, 1fr) 34px; }
   .cc-row > [data-cc-del] { grid-column: 3; grid-row: 1; align-self: start; }
   .cc-nums { grid-column: 1 / -1; grid-template-columns: repeat(2, minmax(0, 1fr)); text-align: left; gap: 8px 12px;
@@ -690,6 +710,7 @@ body:has(#ph:not(.hidden)) { overflow: hidden; }
     <button data-view="results">Reports</button>
     <button data-view="cards">Cards</button>
     <button data-view="counter">Card Counter</button>
+    <button data-view="purchases">Purchases</button>
     <button data-view="trades">Trades</button>
     <button data-view="schedule">Schedule</button>
     <button data-view="settings">Settings</button>
@@ -1084,6 +1105,58 @@ body:has(#ph:not(.hidden)) { overflow: hidden; }
         <div class="hint" id="cc-others"></div>
       </div>
       <div class="cdb-body"><div class="cc-list" id="cc-rows"></div></div>
+    </div>
+  </section>
+
+  <!-- ================= PURCHASES ================= -->
+  <section class="view hidden" id="view-purchases">
+    <div class="cdb">
+      <div class="cdb-head">
+        <div class="cdb-row">
+          <button class="btn primary" id="pu-new">Add purchase</button>
+          <span class="spacer"></span>
+          <span class="cdb-row" id="pu-tools">
+            <select id="pu-set" style="width:auto;max-width:100%" aria-label="Filter by set"></select>
+            <span class="seg" id="pu-stage"><button data-stage="">All</button><button data-stage="way">On the way<span id="pu-way"></span></button><button data-stage="have">Delivered</button></span>
+          </span>
+        </div>
+        <div class="cc-stats" id="pu-stats"></div>
+      </div>
+      <div class="cdb-body cc-list">
+        <div class="tr-edit hidden" id="pu-edit">
+          <div class="cdb-row">
+            <input type="date" id="pu-date" aria-label="Date you bought it" style="width:auto">
+            <input type="text" id="pu-where" list="pu-places" placeholder="Where: eBay, a card show…" autocomplete="off" maxlength="80" style="flex:1 1 160px">
+            <input type="text" id="pu-note" placeholder="Note (optional)" autocomplete="off" maxlength="200" style="flex:2 1 200px">
+          </div>
+          <div class="picker">
+            <input type="search" id="pu-search" placeholder="What did you buy? Search any card, or type anything else…" autocomplete="off" style="width:100%">
+            <div class="suggest tr-suggest hidden" id="pu-suggest"></div>
+          </div>
+          <div id="pu-cards"></div>
+          <div class="cdb-row">
+            <label class="suffix" id="pu-extra-l" title="For the whole order. It's split over the cards by price.">Shipping and tax <i><span>$</span><input type="number" id="pu-extra" min="0" step="0.01" inputmode="decimal" placeholder="0.00"></i></label>
+            <span class="spacer"></span><span id="pu-total"></span>
+          </div>
+          <div class="cdb-row">
+            <div class="seg" id="pu-ship"><button data-ship="1">Being shipped</button><button data-ship="0">Got it in person</button></div>
+          </div>
+          <div class="cdb-row" id="pu-shipping">
+            <input type="text" id="pu-track" placeholder="Tracking number (you can add it later)" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="60" aria-label="Tracking number" style="flex:0 1 320px">
+            <select id="pu-carrier" style="width:auto" aria-label="Carrier"><option value="">Find the carrier for me</option><option>USPS</option><option>UPS</option><option>FedEx</option><option>DHL</option><option value="eBay">eBay Standard Envelope</option><option>Amazon</option><option value="Other">Other</option></select>
+            <span class="hint" id="pu-guess"></span>
+          </div>
+          <div class="cdb-row">
+            <label class="suffix" id="pu-counter-l" title="Puts the ETB promos you bought into Card Counter, with what each cost you"><input type="checkbox" id="pu-counter"><span id="pu-counter-t">Update Card Counter</span></label>
+            <span class="spacer"></span>
+            <button class="btn" id="pu-cancel">Cancel</button>
+            <button class="btn primary" id="pu-save">Save purchase</button>
+          </div>
+        </div>
+        <div id="pu-list"></div>
+        <datalist id="pu-places"><option value="eBay"><option value="TCGplayer"><option value="Card show"><option value="Local store"><option value="Pokemon Center"></datalist>
+        <datalist id="pu-sets"></datalist>
+      </div>
     </div>
   </section>
 

@@ -341,7 +341,11 @@ function show(view) {
   store.set("view", view);
   ({run: renderRun, results: renderResults, cards: () => { renderCards(); loadCatalog(); },
     counter: () => { renderCounter(); loadCatalog(); loadCounter(); ccLookup(); },
-    trades: () => { renderTrades(); loadCatalog(); loadTrades(); loadCounter().then(ccLookup); }, schedule: renderSchedule, settings: renderSettings}[view] || (() => {}))();
+    trades: () => { renderTrades(); loadCatalog(); loadTrades(); loadCounter().then(ccLookup); },
+    purchases: () => {
+      renderPurchases(); loadCatalog(); loadPurchases(); loadCounter().then(ccLookup);
+      catalogReady().then(() => patch($("#pu-sets"), [...CAT.bySlug.values()].map(s => `<option value="${esc(s.name)}">`).join("")));
+    }, schedule: renderSchedule, settings: renderSettings}[view] || (() => {}))();
 }
 $("#nav").onclick = e => { const b = e.target.closest("[data-view]"); if (b) show(b.dataset.view); };
 document.addEventListener("click", e => { const b = e.target.closest("[data-goto]"); if (b) show(b.dataset.goto); });
@@ -2400,7 +2404,7 @@ const trChangeText = (ops, done) => {
   const out = ops.filter(o => o.n < 0).length, back = ops.length - out;
   return [out && `${done ? "took" : "take"} out ${plural(out, "card")}`, back && `${done ? "added" : "add"} ${plural(back, "card")}`].filter(Boolean).join(", ");
 };
-function trApply(ops) {
+function trApply(ops, note = "a trade") {
   if (!ops.length) return;
   for (const {key, price, n} of ops) {
     const c = ccOwned(key);
@@ -2414,7 +2418,7 @@ function trApply(ops) {
     }
   }
   ccLookup();
-  ccSave("a trade"); ccFlush();
+  ccSave(note); ccFlush();
 }
 
 // --- pictures: private like the rest, so each is fetched with the token and
@@ -2792,6 +2796,17 @@ async function trCatalog() {
   else CAT.all = null;
   return all;
 }
+// names starting with what was typed first, then the most valuable
+function trMatches(all, words) {
+  const rank = x => x.n.startsWith(words[0]) ? 0 : 1;
+  return all.filter(x => words.every(w => x.t.includes(w))).sort((a, b) => rank(a) - rank(b) || (b.c.market ?? -1) - (a.c.market ?? -1)).slice(0, 60)
+    .map(({c, set}) => ({name: c.name, number: c.number || "", set, key: c.key, id: c.id, market: num(c.market), paid: null}));
+}
+const trHits = (hits, idx, custom) => hits.map((c, i) => c.custom
+  ? `<div class="cc-hit ${i === idx ? "on" : ""}" data-pick="${i}"><span class="t"><b>Add “${esc(c.name)}”</b><small>something else: ${custom}</small></span></div>`
+  : `<div class="cc-hit ${i === idx ? "on" : ""}" data-pick="${i}"><img loading="lazy" src="${tcgImg(c.id)}" alt="">
+      <span class="t"><b>${esc(c.name)}</b><small>${[c.number, c.set].filter(Boolean).map(esc).join(" · ")}</small></span>
+      ${c.from ? `<span class="tag">yours · paid ${money(c.paid)}</span>` : ""}<span class="mk">${money(c.market)}</span></div>`).join("");
 async function trFind(side) {
   const F = TR.find[side], el = $(`#tr-${side}-search`), typed = el.value.trim(), q = foldName(typed), words = q.split(/\s+/).filter(Boolean);
   const has = t => words.every(w => t.includes(w));
@@ -2802,11 +2817,7 @@ async function trFind(side) {
     if (F.busy) { trSuggest(side); }
     const all = await trCatalog();
     if (el.value.trim() !== typed || !TR.draft) return;      // typed on meanwhile
-    // names starting with what was typed first, then the most valuable
-    const rank = x => x.n.startsWith(words[0]) ? 0 : 1;
-    const found = all.filter(x => has(x.t)).sort((a, b) => rank(a) - rank(b) || (b.c.market ?? -1) - (a.c.market ?? -1)).slice(0, 60)
-      .map(({c, set}) => ({name: c.name, number: c.number || "", set, key: c.key, id: c.id, market: num(c.market), paid: null}));
-    F.hits = [...own, ...found, ...custom]; F.busy = false;
+    F.hits = [...own, ...trMatches(all, words), ...custom]; F.busy = false;
   }
   trSuggest(side);
 }
@@ -2814,11 +2825,7 @@ function trSuggest(side) {
   const F = TR.find[side], box = $(`#tr-${side}-suggest`);
   if (document.activeElement !== $(`#tr-${side}-search`)) return box.classList.add("hidden");     // left meanwhile
   const note = t => `<div class="muted" style="cursor:default">${t}</div>`;
-  box.innerHTML = F.hits.map((c, i) => c.custom
-    ? `<div class="cc-hit ${i === F.idx ? "on" : ""}" data-pick="${i}"><span class="t"><b>Add “${esc(c.name)}”</b><small>something else: put in its price yourself</small></span></div>`
-    : `<div class="cc-hit ${i === F.idx ? "on" : ""}" data-pick="${i}"><img loading="lazy" src="${tcgImg(c.id)}" alt="">
-      <span class="t"><b>${esc(c.name)}</b><small>${[c.number, c.set].filter(Boolean).map(esc).join(" · ")}</small></span>
-      ${c.from ? `<span class="tag">yours · paid ${money(c.paid)}</span>` : ""}<span class="mk">${money(c.market)}</span></div>`).join("")
+  box.innerHTML = trHits(F.hits, F.idx, "put in its price yourself")
     + (F.busy ? note("Loading every card…") : "")
     || note(side === "gave" ? (CC.data ? "Nothing in Card Counter. Type to search every card." : "Loading Card Counter…") : "Type a card's name or number");
   box.classList.remove("hidden");
@@ -2915,6 +2922,373 @@ $("#tr-list").addEventListener("change", e => {
   if (t && e.target.matches("[data-rate-in]")) trRate(t, parseFloat(e.target.value));
 });
 $("#tr-list").addEventListener("keydown", e => { if (e.key === "Enter" && e.target.matches("[data-rate-in]")) e.target.blur(); });
+
+/* =============================================================== PURCHASES */
+// What you bought, in purchases.json on main, newest first:
+//   {"purchases": [{"id", "date": "2026-12-22", "where", "note", "extra": 4.5, "counter": true,
+//                   "cards": [{"name", "number", "set", "key", "id", "market", "paid", "copy"}],
+//                   "ship": true, "carrier": "", "tracking": "", "steps": {"ordered": "2026-12-22", "shipped": …}}]}
+// "extra": shipping and tax for the whole order, split over its cards by price.
+// "ship": false = you had it right away. "steps": the day it got to each step; the
+// last one there is where it is now. "carrier": "" = told from the number.
+// "counter": the ETB promos went into Card Counter, "copy" being the price there.
+const PU = {data: null, error: "", loading: null, draft: store.get("puDraft", null), filled: null, saving: false, busy: 0, chain: Promise.resolve(),
+            open: new Set(store.get("puOpen", [])), set: "", stage: "", hits: [], idx: 0, finding: false};
+const STEPS = [["ordered", "Ordered"], ["shipped", "Shipped"], ["transit", "In transit"], ["out", "Out for delivery"], ["delivered", "Delivered"]];
+const NO_SET = "No set";
+const puSetOf = c => c.set || NO_SET;
+const puStage = p => !p.ship ? "delivered" : STEPS.reduce((s, [k]) => p.steps[k] ? k : s, "ordered");
+const puDay = iso => new Date(iso + "T12:00:00").toLocaleDateString([], {month: "short", day: "numeric"});
+
+// --- who has the package, told from how its number looks
+const trackClean = t => String(t || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+const CARRIERS = {
+  USPS: n => `https://tools.usps.com/go/TrackConfirmAction?tLabels=${n}`,
+  UPS: n => `https://www.ups.com/track?tracknum=${n}`,
+  FedEx: n => `https://www.fedex.com/fedextrack/?trknbr=${n}`,
+  DHL: n => `https://www.dhl.com/en/express/tracking.html?AWB=${n}`,
+  eBay: () => "https://www.ebay.com/mye/myebay/purchase",       // Standard Envelope: only shown there
+  Amazon: () => "https://www.amazon.com/gp/css/order-history",
+  Other: n => `https://t.17track.net/en#nums=${n}`,             // looks through every carrier
+};
+function carrierOf(n) {
+  if (/^1Z[A-Z0-9]{16}$/.test(n)) return "UPS";
+  if (/^ESUS\d+$/.test(n)) return "eBay";
+  if (/^TBA\d+$/.test(n)) return "Amazon";
+  if (/^(420\d{5}(\d{4})?)?9[1-5]\d{18,20}$/.test(n) || /^[A-Z]{2}\d{9}US$/.test(n) || /^82\d{8}$/.test(n)) return "USPS";
+  if (/^(\d{12}|\d{15}|96\d{20})$/.test(n)) return "FedEx";
+  if (/^\d{10}$/.test(n)) return "DHL";
+  return "Other";
+}
+function puTrack(p) {
+  if (!p.tracking) return null;
+  const who = CARRIERS[p.carrier] ? p.carrier : carrierOf(p.tracking);
+  return {who, url: CARRIERS[who](p.tracking), text: who === "Other" ? "Track it on 17TRACK" : who === "eBay" || who === "Amazon" ? `See it in your ${who} orders` : `Track it on ${who}`};
+}
+
+// What each card came to with its share of the shipping and tax, and the total.
+function puCalc(p) {
+  const base = trSum(p.cards, "paid"), n = p.cards.length;
+  let left = p.extra || 0;
+  const cost = p.cards.map((c, i) => {
+    const part = i === n - 1 ? cents(left) : cents((p.extra || 0) * (base ? (c.paid ?? 0) / base : 1 / n));
+    left -= part;
+    return cents((c.paid ?? 0) + part);
+  });
+  return {cost, total: cents(base + (p.extra || 0)), missing: p.cards.filter(c => c.paid == null).length};
+}
+function puClean(d) {
+  const steps = {}, day = v => /^\d{4}-\d\d-\d\d$/.test(v || "");
+  for (const [k] of STEPS) if (day(d.steps?.[k])) steps[k] = d.steps[k];
+  const date = day(d.date) ? d.date : trToday();
+  return {...d, date, ship: d.ship !== false, extra: num(d.extra) || 0, tracking: trackClean(d.tracking), carrier: d.carrier || "",
+    steps: {...steps, ordered: steps.ordered || date}, cards: (Array.isArray(d.cards) ? d.cards : []).filter(c => c && c.name)};
+}
+const puParse = text => ((text ? JSON.parse(text).purchases : null) || []).filter(p => p && p.id).map(puClean);
+async function loadPurchases() {
+  if (PU.data) return PU.data;
+  if (!PU.loading) PU.loading = (async () => {
+    try {
+      PU.data = puParse(await getRaw("purchases.json", "main").catch(e => { if (e.status === 404) return ""; throw e; }));
+      PU.error = "";
+    } catch (e) { PU.error = e.message; }
+    finally { PU.loading = null; }
+    if (S.view === "purchases") renderPurchases();
+    return PU.data;
+  })();
+  return PU.loading;
+}
+// change(purchase or undefined) gives the new version of it, or null to delete it
+function puApply(list, id, change) {
+  const next = change(list.find(p => p.id === id)), out = list.filter(p => p.id !== id);
+  if (next) out.push(next);
+  return out.sort((a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id));
+}
+// one save after another, each on top of what's on GitHub by then
+async function puWrite(id, change, message) {
+  PU.busy++;
+  const job = PU.chain.then(() => saveFile("purchases.json", text =>
+    JSON.stringify({purchases: puApply(puParse(text), id, change)}, null, 2) + "\n", `Dashboard: ${message}`));
+  PU.chain = job.catch(() => {});
+  try {
+    const r = await job;
+    if (PU.busy === 1) PU.data = puParse(r.text);
+  } finally { PU.busy--; }
+}
+// a small change on a saved purchase: shown right away, saved behind it
+async function puTweak(id, change, message) {
+  const safe = p => p ? change(p) : null;
+  PU.data = puApply(PU.data, id, safe);
+  renderPurchases(true);
+  try { await puWrite(id, safe, message); }
+  catch (e) {
+    if (e.status !== 401) toast("Couldn't save that", e.message, "bad");
+    PU.data = null; await loadPurchases();           // back to what's really saved
+  }
+  if (S.view === "purchases") renderPurchases();
+}
+// moved to a step: the ones after it are undone
+function puToStep(p, step, day) {
+  const at = STEPS.findIndex(([k]) => k === step), steps = {};
+  STEPS.forEach(([k], i) => { if (i < at && p.steps[k]) steps[k] = p.steps[k]; });
+  steps[step] = step === "ordered" ? p.steps.ordered : p.steps[step] || day;
+  return {...p, steps: {ordered: p.steps.ordered, ...steps}};
+}
+function puTracked(p, number, day) {
+  const next = {...p, tracking: number, carrier: ""};
+  return number && puStage(p) === "ordered" ? puToStep(next, "shipped", day) : next;
+}
+
+// --- the list
+const puSteps = p => {
+  const at = STEPS.findIndex(([k]) => k === puStage(p));
+  return `<div class="pu-steps">${STEPS.map(([k, label], i) => `<button data-step="${k}" class="${i < at ? "done" : i === at ? "done now" : ""}" ${i === at ? 'aria-current="step"' : ""} title="${i === at ? "It's here now" : `Set it to ${label}`}">
+    <i></i><b>${label}</b><small>${p.steps[k] && i <= at ? esc(puDay(p.steps[k])) : ""}</small></button>`).join("")}</div>`;
+};
+function puTrackRow(p) {
+  const t = puTrack(p);
+  return t ? `<div class="cdb-row"><span class="hint">${t.who === "Other" ? "Tracking" : esc(t.who)}</span><span class="pu-num">${esc(p.tracking)}</span>
+      <a class="btn sm" href="${esc(t.url)}" target="_blank" rel="noopener noreferrer">${esc(t.text)} ↗</a><button class="btn ghost sm" data-pu-copy>Copy number</button></div>`
+    : `<div class="cdb-row"><input type="text" data-pu-track placeholder="Paste the tracking number…" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="60" aria-label="Tracking number" style="flex:0 1 320px"></div>`;
+}
+function puRow(p) {
+  const x = puCalc(p), open = PU.open.has(p.id), stage = puStage(p);
+  const names = p.cards.map(c => c.name.replace(/ \(.*/, "")), some = names.length > 3 ? names.slice(0, 2) : names;
+  const share = puShare(p), label = STEPS.find(([k]) => k === stage)[1];
+  const head = `<button class="tr-fold" data-pu-fold aria-expanded="${open}">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg>
+      <b>${esc(trDay(p.date))}</b><span class="what">${esc(some.join(", ") + (names.length > some.length ? ` +${names.length - some.length} more` : ""))}${stage === "delivered" ? "" : ` <span class="tag warn">${label}</span>`}</span>
+      <span class="won" title="${share === x.total ? "What it cost, shipping and tax included" : `This set's part of a ${money(x.total)} order`}">${money(share)}</span></button>`;
+  if (!open) return `<div class="tr-row" data-pu="${esc(p.id)}">${head}</div>`;
+  const line = (c, i) => `<div class="tr-line">${c.id ? `<img loading="lazy" src="${tcgImg(c.id)}" alt="">` : `<div class="noimg"></div>`}<div><b>${esc(c.name)}</b>
+      <small>${[c.number, c.set].filter(Boolean).map(esc).join(" · ")}</small>
+      <small class="n">paid ${money(c.paid)}${p.extra && c.paid != null ? ` · ${money(x.cost[i])} with shipping and tax` : ""}${c.market != null ? ` · market ${money(c.market)}` : ""}</small></div></div>`;
+  return `<div class="tr-row open" data-pu="${esc(p.id)}">${head}
+    <div class="tr-top"><span class="hint">${[p.where, p.note].filter(Boolean).map(esc).join(" · ")}</span><span class="spacer"></span>
+      <button class="btn ghost sm" data-pu-edit>Edit</button><button class="btn ghost sm" data-pu-del>Delete</button></div>
+    ${p.ship ? puSteps(p) + puTrackRow(p) : ""}
+    <div class="pu-items">${p.cards.map(line).join("")}</div>
+    <div class="hint">${p.extra ? `Cards ${money(x.total - p.extra)} + shipping and tax ${money(p.extra)} = ` : "Total "}<b>${money(x.total)}</b>${x.missing ? ` · ${plural(x.missing, "item")} with no price` : ""}</div></div>`;
+}
+// what a purchase cost, or with a set picked, that set's part of it
+function puShare(p) {
+  const x = puCalc(p);
+  return PU.set ? cents(p.cards.reduce((t, c, i) => t + (puSetOf(c) === PU.set ? x.cost[i] : 0), 0)) : x.total;
+}
+const puOnWay = p => puStage(p) !== "delivered";
+function renderPurchases(force) {
+  const d = PU.draft;
+  $("#pu-new").classList.toggle("hidden", !!d);
+  $("#pu-edit").classList.toggle("hidden", !d);
+  if (d && PU.filled !== d) puFill();
+  else if (d) puSums();
+  if (!PU.data) {
+    patch($("#pu-list"), PU.error ? `<div class="empty">Couldn't load your purchases: ${esc(PU.error)}</div>` : `<div class="empty"><div class="muted">Loading…</div></div>`);
+    return;
+  }
+  // every set you've bought from, with what you've spent on it
+  const sets = new Map();
+  for (const p of PU.data) { const x = puCalc(p); p.cards.forEach((c, i) => { const s = sets.get(puSetOf(c)) || {n: 0, sum: 0}; s.n++; s.sum += x.cost[i]; sets.set(puSetOf(c), s); }); }
+  if (PU.set && !sets.has(PU.set)) PU.set = "";
+  patch($("#pu-set"), `<option value="">All sets</option>` + [...sets].sort((a, b) => a[0].localeCompare(b[0]))
+    .map(([name, s]) => `<option value="${esc(name)}">${esc(name)} (${money(s.sum)})</option>`).join(""));
+  $("#pu-set").value = PU.set;
+  const inSet = PU.data.filter(p => !PU.set || p.cards.some(c => puSetOf(c) === PU.set)), way = inSet.filter(puOnWay);
+  for (const b of $$("#pu-stage button")) b.classList.toggle("active", b.dataset.stage === PU.stage);
+  $("#pu-way").textContent = way.length ? ` (${way.length})` : "";
+  $("#pu-tools").classList.toggle("hidden", !PU.data.length);
+  const list = inSet.filter(p => !PU.stage || puOnWay(p) === (PU.stage === "way"));
+
+  const sum = L => L.reduce((t, p) => t + puShare(p), 0), items = L => L.reduce((t, p) => t + p.cards.filter(c => !PU.set || puSetOf(c) === PU.set).length, 0);
+  const n = items(list), total = sum(list), month = trToday().slice(0, 7), now = list.filter(p => p.date.startsWith(month));
+  const noPrice = list.reduce((t, p) => t + p.cards.filter(c => c.paid == null && (!PU.set || puSetOf(c) === PU.set)).length, 0);
+  const stat = (label, v, sub, cls = "") => `<div class="cc-stat ${cls}"><div class="l">${label}</div><div class="v">${v}</div><div class="s">${sub}</div></div>`;
+  patch($("#pu-stats"), PU.data.length ? [
+    stat("Total spent", money(total), noPrice ? `${plural(noPrice, "item")} with no price` : PU.set ? `on ${esc(PU.set)}, shipping and tax included` : "shipping and tax included", "show"),
+    stat("Bought", n.toLocaleString(), `${plural(list.length, "purchase")}${n > noPrice ? ` · ${money(total / (n - noPrice))} each on average` : ""}`),
+    stat("This month", money(sum(now)), plural(now.length, "purchase")),
+    stat("On the way", way.length.toLocaleString(), way.length ? `${money(sum(way))} worth` : "nothing being shipped"),
+  ].join("") : "");
+  if (!force && document.activeElement?.matches("#pu-list input")) return;       // typing a number in
+  patch($("#pu-list"), list.filter(p => p.id !== d?.id).map(puRow).join("") ||
+    (d ? "" : `<div class="empty"><div>${PU.data.length ? "Nothing here with these filters." : `No purchases yet.<br><span class="muted">Add purchase: pick the cards you bought, then what you paid.</span>`}</div></div>`));
+}
+
+// --- writing one
+const puKeep = () => store.set("puDraft", PU.draft);
+const puOld = () => PU.data?.find(p => p.id === PU.draft?.id) || null;
+function puFill() {
+  const d = PU.draft;
+  PU.filled = d;
+  $("#pu-date").value = d.date; $("#pu-where").value = d.where || ""; $("#pu-note").value = d.note || "";
+  $("#pu-extra").value = d.extra || ""; $("#pu-track").value = d.tracking || ""; $("#pu-carrier").value = d.carrier || "";
+  puCards(); puSums();
+}
+function puCards() {
+  $("#pu-cards").innerHTML = PU.draft.cards.map((c, i) => `<div class="tr-line">
+    ${c.id ? `<img loading="lazy" src="${tcgImg(c.id)}" alt="">` : `<div class="noimg"></div>`}
+    <div><b>${esc(c.name)}</b>${c.key ? `<small>${[c.number, c.set, c.market != null ? `market ${money(c.market)}` : ""].filter(Boolean).map(esc).join(" · ")}</small>` : ""}
+      <div class="cc-edit"><label class="cc-paid">Paid<i><span>$</span><input type="number" min="0" step="0.01" inputmode="decimal" placeholder="0.00" value="${c.paid ?? ""}" data-i="${i}" data-k="paid"></i></label>
+      ${c.key ? "" : `<label class="cc-paid">Set <input type="text" list="pu-sets" placeholder="Which set? (optional)" value="${esc(c.set || "")}" data-i="${i}" data-k="set" autocomplete="off" maxlength="80"></label>`}</div></div>
+    <button class="cc-x" data-pu-out="${i}" title="Take it out of the purchase" aria-label="Take ${esc(c.name)} out of the purchase">${XMARK}</button></div>`).join("");
+}
+// a draft as it'd be saved
+function puFinal() {
+  const d = PU.draft, cost = puCalc(d).cost;
+  const p = {...d, date: d.date || trToday(), where: (d.where || "").trim(), note: (d.note || "").trim(), tracking: d.ship ? trackClean(d.tracking) : "",
+    cards: d.cards.map((c, i) => ({...c, set: (c.set || "").trim(), copy: c.paid == null ? null : cost[i]}))};
+  p.steps = {...p.steps, ordered: p.date};
+  return puClean(p.ship && p.tracking && puStage(p) === "ordered" ? puToStep(p, "shipped", trToday()) : p);
+}
+// Card Counter sees a purchase as a trade where you only got something
+const puAsTrade = p => p && {counter: p.counter, gave: {cards: []}, got: {cards: p.cards}};
+function puSums() {
+  const d = PU.draft, x = puCalc(d), n = d.cards.length;
+  for (const b of $$("#pu-ship button")) b.classList.toggle("active", (b.dataset.ship === "1") === d.ship);
+  $("#pu-shipping").classList.toggle("hidden", !d.ship);
+  const num = trackClean(d.tracking);
+  $("#pu-guess").textContent = num && !d.carrier ? (carrierOf(num) === "Other" ? "Can't tell the carrier: it'll be looked up on 17TRACK" : `Looks like ${carrierOf(num)}`) : "";
+  $("#pu-total").innerHTML = n ? `Total <b>${money(x.total)}</b>${x.missing ? ` · ${plural(x.missing, "item")} with no price yet` : ""}` : "";
+  const final = puFinal(), any = trOps(puAsTrade({...final, counter: true})).length > 0;
+  const would = trChange(puAsTrade(puOld()), puAsTrade({...final, counter: true}));
+  $("#pu-counter-l").classList.toggle("hidden", !any);
+  $("#pu-counter").checked = d.counter;
+  $("#pu-counter-t").textContent = "Update Card Counter" + (would.length ? `: ${trChangeText(would)}` : "");
+  const b = $("#pu-save");
+  b.disabled = !n || PU.saving || !PU.data || !CC.data;
+  b.textContent = PU.saving ? "Saving…" : "Save purchase";
+  b.title = n ? "" : "Add something you bought first";
+}
+const puChanged = () => { puKeep(); puSums(); };
+function puOpen(p) {
+  PU.draft = p ? JSON.parse(JSON.stringify(p))
+    : {id: Date.now().toString(36), date: trToday(), where: store.get("puWhere", ""), note: "", extra: 0, counter: true, ship: true, carrier: "", tracking: "", steps: {}, cards: []};
+  puKeep(); renderPurchases();
+  $("#pu-edit").scrollIntoView({block: "nearest"});
+}
+async function puSave() {
+  if (PU.saving || !PU.draft?.cards.length || !PU.data || !CC.data) return;
+  const old = puOld(), p = puFinal(), ops = trChange(puAsTrade(old), puAsTrade(p));
+  PU.saving = true; puSums();
+  try {
+    await puWrite(p.id, () => p, old ? "edit a purchase" : "add a purchase");
+    PU.draft = null; puKeep(); store.set("puWhere", p.where);
+    trApply(ops, "a purchase");
+    toast("Purchase saved", ops.length ? `Card Counter: ${trChangeText(ops, true)}` : "", "good");
+  } catch (e) {
+    if (e.status !== 401) toast("Couldn't save the purchase", e.message, "bad");
+  } finally {
+    PU.saving = false;
+    renderPurchases();
+  }
+}
+async function puDelete(p) {
+  if (!confirm(`Delete the purchase from ${trDay(p.date)} (${money(puCalc(p).total)})?`)) return;
+  if (trOps(puAsTrade(p)).length && !CC.data) return toast("Couldn't load Card Counter", CC.error || "Try again in a moment.", "bad");
+  const undo = trChange(puAsTrade(p), null), back = undo.length > 0 && confirm(`Undo what it did to Card Counter too (${trChangeText(undo)})?\n\nCancel leaves Card Counter as it is.`);
+  try {
+    await puWrite(p.id, () => null, "delete a purchase");
+    if (back) trApply(undo, "a purchase");
+    toast("Purchase deleted", back ? `Card Counter: ${trChangeText(undo, true)}` : "");
+  } catch (e) { if (e.status !== 401) toast("Couldn't delete the purchase", e.message, "bad"); }
+  renderPurchases();
+}
+
+// --- picking what you bought: any card there is, or something typed in
+const puSearch = $("#pu-search"), puBox = $("#pu-suggest");
+async function puFind() {
+  const typed = puSearch.value.trim(), words = foldName(typed).split(/\s+/).filter(Boolean);
+  const custom = typed ? [{name: typed, custom: true}] : [];
+  PU.idx = 0; PU.hits = custom; PU.finding = typed.length >= 2 && !TR.all;
+  if (typed.length >= 2) {
+    if (PU.finding) puSuggest();
+    const all = await trCatalog();
+    if (puSearch.value.trim() !== typed || !PU.draft) return;      // typed on meanwhile
+    PU.hits = [...trMatches(all, words), ...custom]; PU.finding = false;
+  }
+  puSuggest();
+}
+function puSuggest() {
+  if (document.activeElement !== puSearch) return puBox.classList.add("hidden");
+  const note = t => `<div class="muted" style="cursor:default">${t}</div>`;
+  puBox.innerHTML = trHits(PU.hits, PU.idx, "put in its price yourself, like for a pack or a box") + (PU.finding ? note("Loading every card…") : "")
+    || note("Type a card's name or number, or anything else you bought");
+  puBox.classList.remove("hidden");
+  $(".cc-hit.on", puBox)?.scrollIntoView({block: "nearest"});
+}
+function puPick(i) {
+  const hit = PU.hits[i];
+  if (!hit || !PU.draft) return;
+  const {custom, ...c} = hit;
+  // a typed-in thing starts with the set of the one before it
+  PU.draft.cards.push(custom ? {name: c.name, number: "", set: PU.draft.cards.at(-1)?.set || "", key: "", id: null, market: null, paid: null} : c);
+  puSearch.value = ""; PU.hits = []; puBox.classList.add("hidden");
+  puCards(); puChanged();
+  $("#pu-cards .tr-line:last-child input")?.focus();
+}
+{
+  let timer = null;
+  puSearch.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(puFind, 200); });
+  puSearch.addEventListener("focus", puFind);
+  puSearch.addEventListener("blur", () => setTimeout(() => { if (document.activeElement !== puSearch) puBox.classList.add("hidden"); }, 150));
+  puSearch.addEventListener("keydown", e => {
+    if (e.key === "ArrowDown") { PU.idx = Math.min(PU.hits.length - 1, PU.idx + 1); puSuggest(); e.preventDefault(); }
+    else if (e.key === "ArrowUp") { PU.idx = Math.max(0, PU.idx - 1); puSuggest(); e.preventDefault(); }
+    else if (e.key === "Enter") { if (!PU.finding) puPick(PU.idx); e.preventDefault(); }
+    else if (e.key === "Escape") puBox.classList.add("hidden");
+  });
+  puBox.addEventListener("mousedown", e => { const d = e.target.closest("[data-pick]"); e.preventDefault(); if (d) puPick(+d.dataset.pick); });
+}
+const puPrice = v => { const n = parseFloat(v); return v.trim() === "" ? null : n >= 0 ? cents(n) : undefined; };
+$("#pu-cards").addEventListener("input", e => {
+  const c = PU.draft?.cards[+e.target.dataset.i], k = e.target.dataset.k;
+  if (!c) return;
+  const v = k === "paid" ? puPrice(e.target.value) : e.target.value;
+  if (v !== undefined) { c[k] = v; puChanged(); }
+});
+$("#pu-cards").addEventListener("keydown", e => { if (e.key === "Enter") e.target.blur?.(); });
+$("#pu-cards").addEventListener("click", e => {
+  const b = e.target.closest("[data-pu-out]");
+  if (b) { PU.draft.cards.splice(+b.dataset.puOut, 1); puCards(); puChanged(); }
+});
+for (const k of ["where", "note", "track", "carrier"]) $(`#pu-${k}`).addEventListener("input", e => {
+  if (PU.draft) { PU.draft[k === "track" ? "tracking" : k] = e.target.value; puChanged(); }
+});
+$("#pu-date").addEventListener("change", e => { if (PU.draft && e.target.value) { PU.draft.date = e.target.value; puChanged(); } });
+$("#pu-extra").addEventListener("input", e => { const v = puPrice(e.target.value); if (PU.draft && v !== undefined) { PU.draft.extra = v || 0; puChanged(); } });
+$("#pu-ship").addEventListener("click", e => { const b = e.target.closest("[data-ship]"); if (b) { PU.draft.ship = b.dataset.ship === "1"; puChanged(); } });
+$("#pu-counter").addEventListener("change", e => { PU.draft.counter = e.target.checked; puChanged(); });
+$("#pu-new").onclick = () => puOpen(null);
+$("#pu-save").onclick = puSave;
+$("#pu-cancel").onclick = () => {
+  if ((puOld() || PU.draft.cards.length) && !confirm(puOld() ? "Leave this purchase as it was?" : "Throw this purchase away?")) return;
+  PU.draft = null; puKeep(); renderPurchases();
+};
+$("#pu-set").onchange = e => { PU.set = e.target.value; renderPurchases(); };
+$("#pu-stage").addEventListener("click", e => { const b = e.target.closest("[data-stage]"); if (b) { PU.stage = b.dataset.stage; renderPurchases(); } });
+const puRowOf = el => PU.data?.find(p => p.id === el.closest("[data-pu]")?.dataset.pu);
+$("#pu-list").addEventListener("click", e => {
+  const p = puRowOf(e.target), step = e.target.closest("[data-step]")?.dataset.step;
+  if (!p) return;
+  if (e.target.closest("[data-pu-fold]")) {
+    if (!PU.open.delete(p.id)) PU.open.add(p.id);
+    store.set("puOpen", [...PU.open]); renderPurchases(true);
+    return $$("#pu-list [data-pu]").find(r => r.dataset.pu === p.id)?.querySelector("[data-pu-fold]").focus({preventScroll: true});
+  }
+  if (e.target.closest("[data-pu-edit]")) {
+    if (PU.draft && !confirm("Throw away the purchase you're writing?")) return;
+    puOpen(p);
+  } else if (e.target.closest("[data-pu-del]")) puDelete(p);
+  else if (e.target.closest("[data-pu-copy]")) navigator.clipboard.writeText(p.tracking).then(() => toast("Copied", p.tracking, "good"), () => toast("Couldn't copy it", "Press and hold the number to copy it.", "bad"));
+  else if (step && step !== puStage(p)) { const day = trToday(); puTweak(p.id, x => puToStep(x, step, day), "where a package is"); }
+});
+$("#pu-list").addEventListener("change", e => {
+  const p = puRowOf(e.target), n = trackClean(e.target.value), day = trToday();
+  if (!p || !e.target.matches("[data-pu-track]") || !n) return;
+  if (n.length < 8) return toast("That's too short for a tracking number", "Check it and paste it again.", "bad");
+  puTweak(p.id, x => puTracked(x, n, day), "a tracking number");
+});
+$("#pu-list").addEventListener("keydown", e => { if (e.key === "Enter" && e.target.matches("[data-pu-track]")) e.target.blur(); });
 
 /* ---- Refresh prices: a run of the scan workflow that only fetches today's
 // prices (its prices_only input) and puts them on the results branch: Card
@@ -3288,7 +3662,7 @@ const pageText = cache => Promise.all(PG.files.map(async u => {
   if (!r.ok) throw new Error(`${u}: ${r.status}`);
   return r.text();
 })).then(t => t.join("\n"));
-const midEdit = () => !!(SV.timer || CC.timer || CC.saving || TR.saving || TR.rating ||
+const midEdit = () => !!(SV.timer || CC.timer || CC.saving || TR.saving || TR.rating || PU.busy ||
   (document.activeElement?.matches("input, textarea, select") && document.activeElement.value));
 async function checkPage(opening) {
   if (PG.busy || (!opening && Date.now() - PG.at < 60000)) return;
