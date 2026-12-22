@@ -3114,6 +3114,46 @@ function renderRunBadge() {
 document.addEventListener("visibilitychange", () => { if (!document.hidden && S.token) schedulePoll(300); });
 setInterval(() => { if (S.view === "run" && S.actions.some(r => r.status !== "completed")) renderRunDetail(); }, 1000);
 
+/* ---- Page updates. Browsers keep the page for a while after a new one is
+ * published (the version beside the name comes from the repo, so it can be
+ * newer than the page). The copy this page came from is compared with what's
+ * published: an old copy just opened reloads itself, and one that turns old
+ * while it's open shows "Update ready". Asking also renews the browser's copy,
+ * so the reload gets the new one. */
+const PG = {files: [location.pathname + location.search, document.currentScript.src], was: null, at: 0, busy: false};
+const pageText = cache => Promise.all(PG.files.map(async u => {
+  const r = await fetch(u, {cache});
+  if (!r.ok) throw new Error(`${u}: ${r.status}`);
+  return r.text();
+})).then(t => t.join("\n"));
+const midEdit = () => !!(SV.timer || CC.timer || CC.saving || TR.saving || TR.rating ||
+  (document.activeElement?.matches("input, textarea, select") && document.activeElement.value));
+async function checkPage(opening) {
+  if (PG.busy || (!opening && Date.now() - PG.at < 60000)) return;
+  PG.busy = true; PG.at = Date.now();
+  try {
+    PG.was ??= await pageText("force-cache");
+    if (await pageText("no-cache") === PG.was) return;
+    // once a minute at most, so it can never go round and round
+    const last = +(sessionStorage.getItem("ps_reloaded") || 0);
+    if (opening && !midEdit() && Date.now() - last > 60000) {
+      sessionStorage.setItem("ps_reloaded", Date.now());
+      return location.reload();
+    }
+    $("#upd").classList.remove("hidden");
+  } catch (e) { /* offline, or mid-publish: next time */ }
+  finally { PG.busy = false; }
+}
+$("#upd").onclick = async () => {
+  $("#upd").disabled = true;
+  if (SV.timer) await flushShared();
+  if (CC.timer) await ccFlush();
+  location.reload();
+};
+checkPage(true);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) checkPage(); });
+setInterval(() => { if (!document.hidden) checkPage(); }, 300000);
+
 /* ================================================================== SIGN IN */
 function showSignin(err) {
   $("#signin").classList.remove("hidden");
