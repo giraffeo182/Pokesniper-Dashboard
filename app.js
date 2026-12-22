@@ -2511,11 +2511,52 @@ $("#tr-file").addEventListener("change", async e => {
 });
 function photoOpen(path) {
   if (!TR.pics.get(path)) return;
+  clearTimeout(PH.timer); PH.drag = null; PH.moved = false; photoMove(0);
   $("#ph-img").src = TR.pics.get(path);
   $("#ph").classList.remove("hidden"); $("#ph-close").focus();
 }
-const photoClose = () => $("#ph").classList.add("hidden");
-$("#ph").addEventListener("click", photoClose);
+const photoClose = () => { clearTimeout(PH.timer); $("#ph").classList.add("hidden"); };
+// Swiping: the picture follows the finger (or mouse) up and down. Let go far
+// enough along, or with a flick, and it slides off the screen; else it goes back.
+const PH = {drag: null, moved: false, timer: 0};
+function photoMove(y, slide = false) {
+  const img = $("#ph-img"), box = $("#ph");
+  img.style.transition = slide ? "transform .2s ease-out" : "none";
+  box.style.transition = slide ? "background-color .2s ease-out" : "none";
+  img.style.transform = y ? `translateY(${y}px)` : "";
+  box.style.backgroundColor = y ? `rgba(0,0,0,${(.5 * Math.max(0, 1 - Math.abs(y) / innerHeight)).toFixed(3)})` : "";
+}
+function photoLetGo(e, cancelled) {
+  const d = PH.drag;
+  if (!d || e.pointerId !== d.id) return;
+  PH.drag = null;
+  if (!PH.moved) return;
+  const y = d.y - d.from, flick = e.timeStamp - d.t < 100 && Math.abs(d.v) > .5 && Math.sign(d.v) === Math.sign(y);
+  if (cancelled || !(Math.abs(y) > innerHeight * .15 || flick)) return photoMove(0, true);
+  photoMove(Math.sign(y) * innerHeight, true);
+  PH.timer = setTimeout(photoClose, 200);
+}
+$("#ph").addEventListener("pointerdown", e => {
+  if (!e.isPrimary) {                       // a second finger: that's a pinch, not a swipe
+    if (PH.drag) { PH.drag = null; photoMove(0, true); }
+    return;
+  }
+  PH.moved = false;
+  if (e.button || e.target.closest("button")) return;
+  PH.drag = {id: e.pointerId, from: e.clientY, y: e.clientY, t: e.timeStamp, v: 0};
+});
+$("#ph").addEventListener("pointermove", e => {
+  const d = PH.drag;
+  if (!d || e.pointerId !== d.id) return;
+  if (!e.buttons) return photoLetGo(e, true);     // let go outside the window
+  if (e.timeStamp > d.t) d.v = (e.clientY - d.y) / (e.timeStamp - d.t);     // px per ms
+  d.y = e.clientY; d.t = e.timeStamp;
+  if (Math.abs(d.y - d.from) > 8) PH.moved = true;
+  if (PH.moved) photoMove(d.y - d.from);
+});
+$("#ph").addEventListener("pointerup", e => photoLetGo(e));
+$("#ph").addEventListener("pointercancel", e => photoLetGo(e, true));
+$("#ph").addEventListener("click", e => { if (!PH.moved || e.target.closest("button")) photoClose(); });     // not the end of a swipe
 document.addEventListener("keydown", e => { if (e.key === "Escape") photoClose(); });
 
 // --- the list
