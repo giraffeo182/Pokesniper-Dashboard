@@ -537,7 +537,7 @@ input::placeholder { color: var(--faint); }
 .tr-edit { padding: 12px; display: flex; flex-direction: column; gap: 12px; background: var(--panel-2); border-bottom: 1px solid var(--border); }
 .tr-row { padding: 12px; display: flex; flex-direction: column; gap: 10px; border-bottom: 1px solid var(--border); }
 .tr-top { display: flex; align-items: center; gap: 10px; }
-.tr-top .hint { min-width: 0; overflow-wrap: anywhere; }
+.tr-top b { flex: none; } .tr-top .hint { min-width: 0; overflow-wrap: anywhere; }
 .tr-sides { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px 24px; }
 .tr-sides > div { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .tr-sides .l { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
@@ -1102,7 +1102,7 @@ input::placeholder { color: var(--faint); }
           </div>
           <div class="cdb-row" title="The share of market price the vendor took your cards at. Cash counts in full, and what you got is at full market.">
             <span class="hint">Vendor took your cards at</span>
-            <div class="seg" id="tr-pcts"><button data-pct="80">80%</button><button data-pct="85">85%</button><button data-pct="90">90%</button><button data-pct="100">Full market</button></div>
+            <div class="seg" id="tr-pcts"><button data-pct="70">70%</button><button data-pct="80">80%</button><button data-pct="85">85%</button><button data-pct="90">90%</button><button data-pct="100">Full market</button></div>
             <label class="suffix">or <input type="number" id="tr-pct" min="1" max="200" step="1" inputmode="decimal" style="width:66px" aria-label="Vendor's rate, % of market"> %</label>
           </div>
           <div class="cc-nums tr-nums" id="tr-nums"></div>

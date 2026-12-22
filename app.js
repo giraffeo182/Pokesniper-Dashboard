@@ -2323,7 +2323,7 @@ $("#cc-sort").onchange = e => {
 // market). Prices are kept as they were at the trade. "from": picked from Card Counter;
 // "counter": the trade changed Card Counter (took those out, put in the ETB
 // promos you got), and "copy" is the price that copy has or had in there.
-const TR = {data: null, error: "", loading: null, draft: store.get("tradeDraft", null), all: null, saving: false,
+const TR = {rates: new Map(), was: new Map(), rating: false, data: null, error: "", loading: null, draft: store.get("tradeDraft", null), all: null, saving: false,
             find: {gave: {hits: [], idx: 0, busy: false}, got: {hits: [], idx: 0, busy: false}}};
 const SIDES = ["gave", "got"];
 const trDay = iso => new Date(iso + "T12:00:00").toLocaleDateString([], {month: "short", day: "numeric", year: "numeric"});
@@ -2436,6 +2436,11 @@ function trNums(t) {
       `Market value you got, minus ${x.pct === 100 ? "market value you gave" : "the trade value of what you gave"}`)
     + cell("Profit", signed(x.ahead), "", "Market value you got, minus what you had paid", "show");
 }
+// the vendor's rate on a saved trade, changed right there
+const trRateRow = pct => `<div class="cdb-row" title="The share of market price the vendor took your cards at. Cash counts in full, and what you got is at full market.">
+      <span class="hint">Vendor took your cards at</span>
+      <div class="seg">${[70, 80, 85, 90, 100].map(p => `<button data-rate="${p}" class="${p === pct ? "active" : ""}">${p === 100 ? "Full market" : p + "%"}</button>`).join("")}</div>
+      <label class="suffix">or <input type="number" data-rate-in min="1" max="200" step="1" inputmode="decimal" value="${pct}" style="width:66px" aria-label="Vendor's rate, % of market"> %</label></div>`;
 function trRow(t) {
   const x = trCalc(t);
   return `<div class="tr-row" data-tr="${esc(t.id)}">
@@ -2445,6 +2450,7 @@ function trRow(t) {
       <div><span class="l">You gave</span>${t.gave.cards.map(c => trLine(c, "gave")).join("")}${trCashLine(t.gave.cash)}</div>
       <div><span class="l">You got</span>${t.got.cards.map((c, i) => trLine(c, "got", x.cost[i])).join("")}${trCashLine(t.got.cash)}</div>
     </div>
+    ${t.gave.cards.length ? trRateRow(x.pct) : ""}
     <div class="cc-nums tr-nums">${trNums(t)}</div></div>`;
 }
 function renderTradeStats() {
@@ -2533,6 +2539,37 @@ async function trWrite(id, t, message) {
     return JSON.stringify({trades: list}, null, 2) + "\n";
   }, `Dashboard: ${message}`);
   TR.data = trParse(r.text);
+  trRatesOn();
+}
+// A new rate on a saved trade shows right away, then saves. Only the rate is
+// written. TR.rates: picked but not saved yet, by trade id; TR.was: what those
+// were, to go back to if saving fails.
+const trRatesOn = (m = TR.rates) => { for (const t of TR.data || []) if (m.has(t.id)) t.pct = m.get(t.id); };
+async function trRate(t, n) {
+  if (!(n >= 1 && n <= 200)) { $("#tr-list")._html = null; return renderTrades(); }     // puts the old number back
+  if (n === t.pct) return;
+  if (!TR.was.has(t.id)) TR.was.set(t.id, t.pct);
+  TR.rates.set(t.id, n); trRatesOn(); renderTrades();
+  if (TR.rating) return;                      // the save that's going picks it up
+  TR.rating = true;
+  try {
+    while (TR.rates.size) {
+      const now = new Map(TR.rates);
+      const r = await saveFile("trades.json", text => {
+        const list = trParse(text);
+        for (const x of list) if (now.has(x.id)) x.pct = now.get(x.id);
+        return JSON.stringify({trades: list}, null, 2) + "\n";
+      }, "Dashboard: a trade's rate");
+      for (const [id, v] of now) { if (TR.rates.get(id) === v) TR.rates.delete(id); TR.was.set(id, v); }
+      TR.data = trParse(r.text); trRatesOn();
+    }
+  } catch (e) {
+    trRatesOn(TR.was); TR.rates.clear();
+    if (e.status !== 401) toast("Couldn't save the rate", e.message, "bad");
+  } finally {
+    TR.was.clear(); TR.rating = false;
+    renderTrades();
+  }
 }
 async function trSave() {
   if (TR.saving || !TR.draft || !TR.data || !CC.data) return;
@@ -2685,7 +2722,13 @@ $("#tr-list").addEventListener("click", e => {
     if (TR.draft && !confirm("Throw away the trade you're writing?")) return;
     trOpen(t);
   } else if (e.target.closest("[data-tr-del]")) trDelete(t);
+  else if (e.target.closest("[data-rate]")) trRate(t, +e.target.closest("[data-rate]").dataset.rate);
 });
+$("#tr-list").addEventListener("change", e => {
+  const t = TR.data?.find(x => x.id === e.target.closest("[data-tr]")?.dataset.tr);
+  if (t && e.target.matches("[data-rate-in]")) trRate(t, parseFloat(e.target.value));
+});
+$("#tr-list").addEventListener("keydown", e => { if (e.key === "Enter" && e.target.matches("[data-rate-in]")) e.target.blur(); });
 
 /* ---- Refresh prices: a run of the scan workflow that only fetches today's
 // prices (its prices_only input) and puts them on the results branch: Card
