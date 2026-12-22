@@ -340,7 +340,8 @@ function show(view) {
   $$(".view").forEach(v => v.classList.toggle("hidden", v.id !== "view-" + view));
   store.set("view", view);
   ({run: renderRun, results: renderResults, cards: () => { renderCards(); loadCatalog(); },
-    counter: () => { renderCounter(); loadCatalog(); loadCounter(); ccLookup(); }, schedule: renderSchedule, settings: renderSettings}[view] || (() => {}))();
+    counter: () => { renderCounter(); loadCatalog(); loadCounter(); ccLookup(); },
+    trades: () => { renderTrades(); loadCatalog(); loadTrades(); loadCounter().then(ccLookup); }, schedule: renderSchedule, settings: renderSettings}[view] || (() => {}))();
 }
 $("#nav").onclick = e => { const b = e.target.closest("[data-view]"); if (b) show(b.dataset.view); };
 document.addEventListener("click", e => { const b = e.target.closest("[data-goto]"); if (b) show(b.dataset.goto); });
@@ -2033,6 +2034,7 @@ async function loadCounter() {
       CC.loading = null;
     }
     if (S.view === "counter") renderCounter();
+    if (S.view === "trades") renderTrades();
     if (CC.data) ccLookup();
     return CC.data;
   })();
@@ -2050,6 +2052,7 @@ async function ccLookup() {
   // a set that didn't load is tried again next time, not called "not found"
   for (const k of keys) if (byKey.has(k) || !loaded.has(setOfKey(k))) CC.info.set(k, byKey.get(k) || {card: null, set: ""});
   if (S.view === "counter") renderCounter();
+  if (S.view === "trades") renderTrades();
 }
 function ccNums(c) {
   const x = ccCalc(c), pct = Math.round(ccPct() * 1000) / 10;
@@ -2310,6 +2313,359 @@ $("#cc-sort").onchange = e => {
   store.set("ccSort", CC.sort);
   renderCounter();
 };
+
+/* ================================================================== TRADES */
+// Cards and cash you traded, in trades.json on main, newest first:
+//   {"trades": [{"id", "date": "2026-12-19", "note", "counter": true,
+//                "gave": {"cards": [card], "cash": 0}, "got": {"cards": [card], "cash": 0}}]}
+//   card: {"name", "number", "set", "key", "id", "market", "paid", "from", "copy"}
+// Prices are kept as they were at the trade. "from": picked from Card Counter;
+// "counter": the trade changed Card Counter (took those out, put in the ETB
+// promos you got), and "copy" is the price that copy has or had in there.
+const TR = {data: null, error: "", loading: null, draft: store.get("tradeDraft", null), all: null, saving: false,
+            find: {gave: {hits: [], idx: 0, busy: false}, got: {hits: [], idx: 0, busy: false}}};
+const SIDES = ["gave", "got"];
+const trDay = iso => new Date(iso + "T12:00:00").toLocaleDateString([], {month: "short", day: "numeric", year: "numeric"});
+const trToday = () => { const d = new Date(), p = n => String(n).padStart(2, "0"); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`; };
+const trSum = (cards, k) => cards.reduce((t, c) => t + (c[k] ?? 0), 0);
+
+// What a trade comes to. A total with a price missing is still added up, but
+// what's compared to it is null.
+function trCalc(t) {
+  const {gave, got} = t, missing = (s, k) => s.cards.filter(c => c[k] == null).length;
+  const x = {
+    paid: trSum(gave.cards, "paid") + (gave.cash || 0), noPaid: missing(gave, "paid"),
+    gave: trSum(gave.cards, "market") + (gave.cash || 0), got: trSum(got.cards, "market") + (got.cash || 0),
+    noGave: missing(gave, "market"), noGot: missing(got, "market"),
+  };
+  x.diff = x.noGave || x.noGot ? null : x.got - x.gave;
+  x.ahead = x.noPaid || x.noGot ? null : x.got - x.paid;
+  // what each card you got cost you: what you'd paid for your side, less any
+  // cash you got back, split by what the cards are worth
+  const cost = x.noPaid ? null : Math.max(0, cents(x.paid - (got.cash || 0))), worth = trSum(got.cards, "market");
+  let left = cost;
+  x.cost = got.cards.map((c, i, all) => {
+    if (cost == null || (all.length > 1 && (x.noGot || !worth))) return null;
+    const v = i === all.length - 1 ? cents(left) : cents(cost * c.market / worth);
+    left -= v;
+    return v;
+  });
+  return x;
+}
+const trHas = s => s.cards.length > 0 || s.cash > 0;
+
+function trClean(d) {
+  const side = s => ({cards: (Array.isArray(s?.cards) ? s.cards : []).filter(c => c && c.name), cash: num(s?.cash) || 0});
+  return {...d, gave: side(d.gave), got: side(d.got)};
+}
+const trParse = text => ((text ? JSON.parse(text).trades : null) || []).filter(t => t && t.id).map(trClean);
+async function loadTrades() {
+  if (TR.data) return TR.data;
+  if (!TR.loading) TR.loading = (async () => {
+    try {
+      TR.data = trParse(await getRaw("trades.json", "main").catch(e => { if (e.status === 404) return ""; throw e; }));
+      TR.error = "";
+    } catch (e) { TR.error = e.message; }
+    finally { TR.loading = null; }
+    if (S.view === "trades") renderTrades();
+    return TR.data;
+  })();
+  return TR.loading;
+}
+
+// --- Card Counter: what a trade takes out of it and puts in
+const trOps = t => !t?.counter ? [] : [
+  ...t.gave.cards.filter(c => c.from).map(c => ({key: c.key, price: c.copy ?? null, n: -1})),
+  ...t.got.cards.filter(c => c.key && isEtb(c.key)).map(c => ({key: c.key, price: c.copy ?? null, n: 1}))];
+// going from one version of a trade to another (null: there isn't one). What's
+// in both is left alone.
+function trChange(from, to) {
+  const ops = trOps(to);
+  for (const o of trOps(from)) {
+    const i = ops.findIndex(p => p.key === o.key && p.price === o.price && p.n === o.n);
+    if (i >= 0) ops.splice(i, 1); else ops.push({...o, n: -o.n});
+  }
+  return ops;
+}
+const trChangeText = (ops, done) => {
+  const out = ops.filter(o => o.n < 0).length, back = ops.length - out;
+  return [out && `${done ? "took" : "take"} out ${plural(out, "card")}`, back && `${done ? "added" : "add"} ${plural(back, "card")}`].filter(Boolean).join(", ");
+};
+function trApply(ops) {
+  if (!ops.length) return;
+  for (const {key, price, n} of ops) {
+    const c = ccOwned(key);
+    if (n > 0) {
+      if (c) ccSet(c, [...c.copies, price]);
+      else { CC.data.cards.unshift(ccSet({key}, [price])); CC.removed.delete(key); }
+    } else if (c) {
+      const i = c.copies.indexOf(price), at = i >= 0 ? i : c.copies.length - 1;
+      if (c.copies.length > 1) ccSet(c, c.copies.filter((_, j) => j !== at));
+      else { CC.data.cards = CC.data.cards.filter(x => x !== c); CC.removed.add(key); }
+    }
+  }
+  ccLookup();
+  ccSave("a trade"); ccFlush();
+}
+
+// --- the list
+function trLine(c, side, cost) {
+  const img = c.id ? `<img loading="lazy" src="${tcgImg(c.id)}" alt="">` : `<div class="noimg"></div>`;
+  const sub = [c.number, c.set].filter(Boolean).map(esc).join(" · ");
+  const bits = side === "gave" ? [`paid ${money(c.paid)}`, `market ${money(c.market)}`]
+                               : [`market ${money(c.market)}`, cost != null ? `cost you ${money(cost)}` : ""];
+  return `<div class="tr-line">${img}<div><b>${esc(c.name)}</b>${sub ? `<small>${sub}</small>` : ""}<small class="n">${bits.filter(Boolean).join(" · ")}</small></div></div>`;
+}
+const trCashLine = v => v > 0 ? `<div class="tr-line"><div class="noimg cash">$</div><div><b>${money(v)} cash</b></div></div>` : "";
+// the numbers under a trade, and under the one being written
+function trNums(t) {
+  const x = trCalc(t), miss = (n, what) => n ? `<span class="sub">${plural(n, "card")} with no ${what}</span>` : "";
+  const cell = (l, v, sub, tip, cls = "") => `<div class="${cls}" title="${tip}"><span class="l">${l}</span><b>${v}</b>${sub}</div>`;
+  return cell("You paid", money(x.paid), miss(x.noPaid, "price paid"), "What the cards you gave had cost you, plus any cash you put in")
+    + cell("Gave, at market", money(x.gave), miss(x.noGave, "market price"), "Market value of the cards you gave, plus any cash you put in")
+    + cell("Got, at market", money(x.got), miss(x.noGot, "market price"), "Market value of the cards you got, plus any cash you got")
+    + cell("Market difference", signed(x.diff), "", "Market value you got, minus market value you gave")
+    + cell("Profit", signed(x.ahead), "", "Market value you got, minus what you had paid", "show");
+}
+function trRow(t) {
+  const x = trCalc(t);
+  return `<div class="tr-row" data-tr="${esc(t.id)}">
+    <div class="tr-top"><b>${esc(trDay(t.date))}</b><span class="hint">${esc(t.note || "")}</span><span class="spacer"></span>
+      <button class="btn ghost sm" data-tr-edit>Edit</button><button class="btn ghost sm" data-tr-del>Delete</button></div>
+    <div class="tr-sides">
+      <div><span class="l">You gave</span>${t.gave.cards.map(c => trLine(c, "gave")).join("")}${trCashLine(t.gave.cash)}</div>
+      <div><span class="l">You got</span>${t.got.cards.map((c, i) => trLine(c, "got", x.cost[i])).join("")}${trCashLine(t.got.cash)}</div>
+    </div>
+    <div class="cc-nums tr-nums">${trNums(t)}</div></div>`;
+}
+function renderTradeStats() {
+  const all = TR.data.map(trCalc), sum = (k, L = all) => L.reduce((t, x) => t + x[k], 0);
+  const known = all.filter(x => x.ahead != null), even = all.filter(x => x.diff != null), out = all.length - known.length;
+  const stat = (label, v, sub, cls = "") => `<div class="cc-stat ${cls}"><div class="l">${label}</div><div class="v">${v}</div><div class="s">${sub}</div></div>`;
+  patch($("#tr-stats"), all.length ? [
+    stat("Trades", all.length.toLocaleString(), `${plural(TR.data.reduce((t, x) => t + x.gave.cards.length, 0), "card")} given, ${TR.data.reduce((t, x) => t + x.got.cards.length, 0).toLocaleString()} got`),
+    stat("You paid", money(sum("paid")), "for what you gave, cash included"),
+    stat("Gave, at market", money(sum("gave")), "when you traded"),
+    stat("Got, at market", money(sum("got")), "when you traded"),
+    stat("Profit", known.length ? signed(sum("ahead", known)) : "—",
+      [even.length ? `at market ${signed(sum("diff", even))}` : "", out ? `${plural(out, "trade")} left out: a price is missing` : ""].filter(Boolean).join(" · ") || "got at market, minus what you paid", "show"),
+  ].join("") : "");
+}
+function renderTrades() {
+  $("#tr-new").classList.toggle("hidden", !!TR.draft);
+  renderDraft();
+  if (!TR.data) {
+    patch($("#tr-list"), TR.error ? `<div class="empty">Couldn't load your trades: ${esc(TR.error)}</div>` : `<div class="empty"><div class="muted">Loading…</div></div>`);
+    return;
+  }
+  renderTradeStats();
+  patch($("#tr-list"), TR.data.filter(t => t.id !== TR.draft?.id).map(trRow).join("") ||
+    (TR.draft ? "" : `<div class="empty"><div>No trades yet.<br><span class="muted">New trade: pick what you gave from Card Counter, then what you got.</span></div></div>`));
+}
+
+// --- writing one
+const trKeep = () => store.set("tradeDraft", TR.draft);
+function renderDraft() {
+  const d = TR.draft;
+  $("#tr-edit").classList.toggle("hidden", !d);
+  if (!d) return;
+  // something finished loading while you're in it: leave the boxes alone
+  if ($("#tr-edit").contains(document.activeElement)) {
+    if (document.activeElement.id === "tr-gave-search") trFind("gave");
+    return renderDraftSums();
+  }
+  $("#tr-date").value = d.date; $("#tr-note").value = d.note || "";
+  for (const s of SIDES) { $(`#tr-${s}-cash`).value = d[s].cash || ""; renderDraftCards(s); }
+  renderDraftSums();
+}
+function renderDraftCards(side) {
+  const box = (i, k, v, label) => `<label class="cc-paid">${label}<i><span>$</span><input type="number" min="0" step="0.01" inputmode="decimal" placeholder="0.00" value="${v ?? ""}" data-i="${i}" data-k="${k}"></i></label>`;
+  $(`#tr-${side}-cards`).innerHTML = TR.draft[side].cards.map((c, i) => `<div class="tr-line">
+    ${c.id ? `<img loading="lazy" src="${tcgImg(c.id)}" alt="">` : `<div class="noimg"></div>`}
+    <div><b>${esc(c.name)}</b><small>${[c.number, c.set, c.from ? "from Card Counter" : ""].filter(Boolean).map(esc).join(" · ")}</small>
+      <div class="cc-edit">${side === "gave" ? box(i, "paid", c.paid, "Paid") : ""}${box(i, "market", c.market, "Market")}</div></div>
+    <button class="cc-x" data-tr-out="${i}" title="Take it out of the trade" aria-label="Take ${esc(c.name)} out of the trade">${XMARK}</button></div>`).join("");
+}
+// a draft as it'd be saved
+function trFinal() {
+  const {editing, ...t} = TR.draft, cost = trCalc(t).cost;
+  return {...t, date: t.date || trToday(), note: (t.note || "").trim(),
+    got: {...t.got, cards: t.got.cards.map((c, i) => ({...c, copy: cost[i]}))}};
+}
+const trOld = () => TR.data?.find(t => t.id === TR.draft?.id) || null;
+function renderDraftSums() {
+  const d = TR.draft, ready = trHas(d.gave) && trHas(d.got);
+  $("#tr-nums").innerHTML = trNums(d);
+  const would = trChange(trOld(), {...trFinal(), counter: true}), any = trOps({...d, counter: true}).length > 0;
+  $("#tr-counter-l").classList.toggle("hidden", !any);
+  $("#tr-counter").checked = d.counter;
+  $("#tr-counter-t").textContent = "Update Card Counter" + (would.length ? `: ${trChangeText(would)}` : "");
+  const b = $("#tr-save");
+  b.disabled = !ready || TR.saving || !TR.data || !CC.data;
+  b.textContent = TR.saving ? "Saving…" : "Save trade";
+  b.title = ready ? "" : "Put a card or cash on both sides first";
+}
+const trChanged = side => { trKeep(); if (side) renderDraftCards(side); renderDraftSums(); };
+function trOpen(t) {
+  TR.draft = t ? JSON.parse(JSON.stringify(t))
+    : {id: Date.now().toString(36), date: trToday(), note: "", counter: true, gave: {cards: [], cash: 0}, got: {cards: [], cash: 0}};
+  trKeep(); renderTrades();
+  $("#tr-edit").scrollIntoView({block: "nearest"});
+}
+function trClose() { TR.draft = null; trKeep(); renderTrades(); }
+async function trWrite(id, t, message) {
+  const r = await saveFile("trades.json", text => {
+    const list = trParse(text).filter(x => x.id !== id);
+    if (t) list.push(t);
+    list.sort((a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id));
+    return JSON.stringify({trades: list}, null, 2) + "\n";
+  }, `Dashboard: ${message}`);
+  TR.data = trParse(r.text);
+}
+async function trSave() {
+  if (TR.saving || !TR.draft || !TR.data || !CC.data) return;
+  const old = trOld(), t = trFinal(), ops = trChange(old, t);
+  TR.saving = true; renderDraftSums();
+  try {
+    await trWrite(t.id, t, old ? "edit a trade" : "add a trade");
+    TR.draft = null; trKeep();
+    trApply(ops);
+    toast("Trade saved", ops.length ? `Card Counter: ${trChangeText(ops, true)}` : "", "good");
+  } catch (e) {
+    if (e.status !== 401) toast("Couldn't save the trade", e.message, "bad");
+  } finally {
+    TR.saving = false;
+    renderTrades();
+  }
+}
+async function trDelete(t) {
+  if (!confirm(`Delete the trade from ${trDay(t.date)}?`)) return;
+  if (trOps(t).length && !CC.data) return toast("Couldn't load Card Counter", CC.error || "Try again in a moment.", "bad");
+  const undo = trChange(t, null), back = undo.length > 0 && confirm(`Undo what it did to Card Counter too (${trChangeText(undo)})?\n\nCancel leaves Card Counter as it is.`);
+  try {
+    await trWrite(t.id, null, "delete a trade");
+    if (back) trApply(undo);
+    toast("Trade deleted", back ? `Card Counter: ${trChangeText(undo, true)}` : "");
+  } catch (e) { if (e.status !== 401) toast("Couldn't delete the trade", e.message, "bad"); }
+  renderTrades();
+}
+
+// --- picking cards: your Card Counter copies first, then every card there is
+function trCopies() {
+  const pool = (CC.data?.cards || []).flatMap(o => o.copies.map(price => ({key: o.key, price})));
+  const old = trOld();
+  if (old?.counter) for (const c of old.gave.cards) if (c.from) pool.push({key: c.key, price: c.copy ?? null});
+  for (const c of TR.draft.gave.cards) if (c.from) {
+    const i = pool.findIndex(p => p.key === c.key && p.price === (c.copy ?? null));
+    if (i >= 0) pool.splice(i, 1);
+  }
+  return pool.map(p => {
+    const c = ccCard({key: p.key});
+    return {name: c.name, number: c.number, set: etbSet(c, c.set), key: c.key, id: c.id, market: c.market, paid: p.price, copy: p.price, from: true};
+  });
+}
+async function trCatalog() {
+  if (TR.all) return TR.all;
+  await catalogReady();
+  const sets = await loadAllSets();
+  const all = sets.filter(Boolean).flatMap(d => d.cards.map(c => {
+    const set = isEtb(c.key) ? etbSet(c, d.name) : d.name;
+    return {c, set, n: foldName(c.name), t: foldName([c.name, c.number, set, d.name].join(" "))};
+  }));
+  if (sets.length && sets.every(Boolean)) TR.all = all;      // else try the missing ones again next time
+  else CAT.all = null;
+  return all;
+}
+async function trFind(side) {
+  const F = TR.find[side], el = $(`#tr-${side}-search`), typed = el.value.trim(), q = foldName(typed), words = q.split(/\s+/).filter(Boolean);
+  const has = t => words.every(w => t.includes(w));
+  const own = side === "gave" ? trCopies().filter(c => has(foldName([c.name, c.number, c.set].join(" ")))) : [];
+  const custom = typed ? [{name: typed, custom: true}] : [];
+  F.idx = 0; F.hits = [...own, ...custom]; F.busy = typed.length >= 2 && !TR.all;
+  if (typed.length >= 2) {
+    if (F.busy) { trSuggest(side); }
+    const all = await trCatalog();
+    if (el.value.trim() !== typed || !TR.draft) return;      // typed on meanwhile
+    // names starting with what was typed first, then the most valuable
+    const rank = x => x.n.startsWith(words[0]) ? 0 : 1;
+    const found = all.filter(x => has(x.t)).sort((a, b) => rank(a) - rank(b) || (b.c.market ?? -1) - (a.c.market ?? -1)).slice(0, 60)
+      .map(({c, set}) => ({name: c.name, number: c.number || "", set, key: c.key, id: c.id, market: num(c.market), paid: null}));
+    F.hits = [...own, ...found, ...custom]; F.busy = false;
+  }
+  trSuggest(side);
+}
+function trSuggest(side) {
+  const F = TR.find[side], box = $(`#tr-${side}-suggest`);
+  if (document.activeElement !== $(`#tr-${side}-search`)) return box.classList.add("hidden");     // left meanwhile
+  const note = t => `<div class="muted" style="cursor:default">${t}</div>`;
+  box.innerHTML = F.hits.map((c, i) => c.custom
+    ? `<div class="cc-hit ${i === F.idx ? "on" : ""}" data-pick="${i}"><span class="t"><b>Add “${esc(c.name)}”</b><small>something else: put in its price yourself</small></span></div>`
+    : `<div class="cc-hit ${i === F.idx ? "on" : ""}" data-pick="${i}"><img loading="lazy" src="${tcgImg(c.id)}" alt="">
+      <span class="t"><b>${esc(c.name)}</b><small>${[c.number, c.set].filter(Boolean).map(esc).join(" · ")}</small></span>
+      ${c.from ? `<span class="tag">yours · paid ${money(c.paid)}</span>` : ""}<span class="mk">${money(c.market)}</span></div>`).join("")
+    + (F.busy ? note("Loading every card…") : "")
+    || note(side === "gave" ? (CC.data ? "Nothing in Card Counter. Type to search every card." : "Loading Card Counter…") : "Type a card's name or number");
+  box.classList.remove("hidden");
+  $(".cc-hit.on", box)?.scrollIntoView({block: "nearest"});
+}
+function trPick(side, i) {
+  const hit = TR.find[side].hits[i];
+  if (!hit || !TR.draft) return;
+  const {custom, ...c} = hit;
+  TR.draft[side].cards.push(custom ? {name: c.name, number: "", set: "", key: "", id: null, market: null, paid: null} : c);
+  $(`#tr-${side}-search`).value = ""; $(`#tr-${side}-suggest`).classList.add("hidden"); TR.find[side].hits = [];
+  trChanged(side);
+  // straight to the price that's missing, if one is
+  const empty = $$(`#tr-${side}-cards .tr-line:last-child input`).find(el => el.value === "");
+  if (empty) empty.focus(); else $(`#tr-${side}-search`).blur();
+}
+for (const side of SIDES) {
+  const search = $(`#tr-${side}-search`), box = $(`#tr-${side}-suggest`), cards = $(`#tr-${side}-cards`), F = TR.find[side];
+  let timer = null;
+  search.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(() => trFind(side), 200); });
+  search.addEventListener("focus", () => trFind(side));
+  search.addEventListener("blur", () => setTimeout(() => { if (document.activeElement !== search) box.classList.add("hidden"); }, 150));
+  search.addEventListener("keydown", e => {
+    if (e.key === "ArrowDown") { F.idx = Math.min(F.hits.length - 1, F.idx + 1); trSuggest(side); e.preventDefault(); }
+    else if (e.key === "ArrowUp") { F.idx = Math.max(0, F.idx - 1); trSuggest(side); e.preventDefault(); }
+    else if (e.key === "Enter") { if (!F.busy) trPick(side, F.idx); e.preventDefault(); }
+    else if (e.key === "Escape") box.classList.add("hidden");
+  });
+  box.addEventListener("mousedown", e => { const d = e.target.closest("[data-pick]"); e.preventDefault(); if (d) trPick(side, +d.dataset.pick); });
+  const price = v => { const n = parseFloat(v); return v.trim() === "" ? null : n >= 0 ? cents(n) : undefined; };
+  cards.addEventListener("input", e => {
+    const c = TR.draft?.[side].cards[+e.target.dataset.i], v = price(e.target.value);
+    if (!c || v === undefined) return;
+    c[e.target.dataset.k] = v; trChanged();
+  });
+  cards.addEventListener("keydown", e => { if (e.key === "Enter") e.target.blur?.(); });
+  cards.addEventListener("click", e => {
+    const b = e.target.closest("[data-tr-out]");
+    if (b) { TR.draft[side].cards.splice(+b.dataset.trOut, 1); trChanged(side); }
+  });
+  $(`#tr-${side}-cash`).addEventListener("input", e => {
+    const v = price(e.target.value);
+    if (v !== undefined && TR.draft) { TR.draft[side].cash = v || 0; trChanged(); }
+  });
+}
+$("#tr-date").addEventListener("change", e => { if (TR.draft && e.target.value) { TR.draft.date = e.target.value; trKeep(); } });
+$("#tr-note").addEventListener("input", e => { if (TR.draft) { TR.draft.note = e.target.value; trKeep(); } });
+$("#tr-counter").addEventListener("change", e => { TR.draft.counter = e.target.checked; trChanged(); });
+$("#tr-new").onclick = () => trOpen(null);
+$("#tr-save").onclick = trSave;
+$("#tr-cancel").onclick = () => {
+  const d = TR.draft;
+  if ((trOld() || trHas(d.gave) || trHas(d.got)) && !confirm(trOld() ? "Leave this trade as it was?" : "Throw this trade away?")) return;
+  trClose();
+};
+$("#tr-list").addEventListener("click", e => {
+  const t = TR.data?.find(x => x.id === e.target.closest("[data-tr]")?.dataset.tr);
+  if (!t) return;
+  if (e.target.closest("[data-tr-edit]")) {
+    if (TR.draft && !confirm("Throw away the trade you're writing?")) return;
+    trOpen(t);
+  } else if (e.target.closest("[data-tr-del]")) trDelete(t);
+});
 
 /* ---- Refresh prices: a run of the scan workflow that only fetches today's
 // prices (its prices_only input) and puts them on the results branch: Card

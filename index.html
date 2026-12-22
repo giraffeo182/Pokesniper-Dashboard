@@ -140,7 +140,7 @@ main { flex: 1; min-height: 0; display: flex; }
 .field > label, .field-label { font-size: 11.5px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
 .row { display: flex; gap: 10px; }
 .row > * { flex: 1; min-width: 0; }
-input[type=text], input[type=number], input[type=search], input[type=password], select {
+input[type=text], input[type=number], input[type=search], input[type=password], input[type=date], select {
   width: 100%; background: var(--panel-2); border: 1px solid var(--border-2); border-radius: 7px; padding: 6px 9px; outline: none; }
 input:focus, select:focus { border-color: var(--blue); }
 input::placeholder { color: var(--faint); }
@@ -533,22 +533,50 @@ input::placeholder { color: var(--faint); }
 .cc-nums .sub { display: block; font-size: 11px; color: var(--muted); }
 .cc-nums .show b { color: var(--accent); }
 .cc-row .btn.icon svg { width: 14px; height: 14px; }
+/* trades: what you gave and got, each side's cards and cash */
+.tr-edit { padding: 12px; display: flex; flex-direction: column; gap: 12px; background: var(--panel-2); border-bottom: 1px solid var(--border); }
+.tr-row { padding: 12px; display: flex; flex-direction: column; gap: 10px; border-bottom: 1px solid var(--border); }
+.tr-top { display: flex; align-items: center; gap: 10px; }
+.tr-top .hint { min-width: 0; overflow-wrap: anywhere; }
+.tr-sides { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px 24px; }
+.tr-sides > div { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.tr-sides .l { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
+.tr-sides .picker input { width: 100%; }
+.tr-suggest { max-height: 380px; }
+.tr-suggest .cc-hit { justify-content: flex-start; align-items: center; }
+.tr-line { display: flex; gap: 10px; align-items: flex-start; }
+.tr-line + .tr-line { margin-top: 8px; }
+.tr-sides > div > .tr-line + .tr-line { margin-top: 0; }
+.tr-line > img, .tr-line > .noimg { width: 40px; height: 56px; object-fit: cover; border-radius: 4px; background: var(--panel-3); flex: none; }
+.tr-line > .noimg.cash { display: grid; place-items: center; height: 40px; color: var(--good); font-weight: 700; }
+.tr-line > div:not(.noimg) { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.tr-line b { font-weight: 600; }
+.tr-line small { font-size: 12px; color: var(--muted); }
+.tr-line small.n { font-variant-numeric: tabular-nums; color: var(--text); }
+.tr-sides .cc-paid i { position: relative; display: inline-flex; }
+.tr-sides .cc-paid i > span { position: absolute; left: 8px; top: 50%; transform: translateY(-50%); color: var(--faint); pointer-events: none; font-size: 14px; font-style: normal; }
+.tr-sides .cc-paid > i > input { font-style: normal; }
+.tr-nums { grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); text-align: left; background: var(--panel-2); border-radius: 8px; padding: 8px 10px; }
+.tr-edit .tr-nums { background: var(--panel); }
 .cc-list .empty { padding: 40px 20px; }
 @media (max-width: 900px) {
-  #view-counter .cdb { overflow: visible; flex: none; }
-  #view-counter .cdb-body { flex: none; overflow: visible; }
+  #view-counter .cdb, #view-trades .cdb { overflow: visible; flex: none; }
+  #view-counter .cdb-body, #view-trades .cdb-body { flex: none; overflow: visible; }
   .cc-row { grid-template-columns: 50px minmax(0, 1fr) 34px; }
   .cc-row > [data-cc-del] { grid-column: 3; grid-row: 1; align-self: start; }
   .cc-nums { grid-column: 1 / -1; grid-template-columns: repeat(2, minmax(0, 1fr)); text-align: left; gap: 8px 12px;
              background: var(--panel-2); border-radius: 8px; padding: 8px 10px; }
   #cc-sort { flex: 1; }
+  .tr-nums { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+@media (max-width: 600px) { .tr-sides { grid-template-columns: minmax(0, 1fr); } }
 
 ::-webkit-scrollbar { width: 10px; height: 10px; }
 ::-webkit-scrollbar-thumb { background: var(--border-2); border-radius: 6px; border: 2px solid var(--panel); }
 ::-webkit-scrollbar-track { background: transparent; }
 
 @media (max-width: 1100px) {
+  nav button { padding: 5px 9px; }
   .quota { min-width: 0; }
   .quota .q-sub { display: none; }
 }
@@ -639,6 +667,7 @@ input::placeholder { color: var(--faint); }
     <button data-view="results">Reports</button>
     <button data-view="cards">Cards</button>
     <button data-view="counter">Card Counter</button>
+    <button data-view="trades">Trades</button>
     <button data-view="schedule">Schedule</button>
     <button data-view="settings">Settings</button>
   </nav>
@@ -1032,6 +1061,55 @@ input::placeholder { color: var(--faint); }
         <div class="hint" id="cc-others"></div>
       </div>
       <div class="cdb-body"><div class="cc-list" id="cc-rows"></div></div>
+    </div>
+  </section>
+
+  <!-- ================= TRADES ================= -->
+  <section class="view hidden" id="view-trades">
+    <div class="cdb">
+      <div class="cdb-head">
+        <div class="cdb-row">
+          <button class="btn primary" id="tr-new">New trade</button>
+          <span class="hint">Prices are kept as they were when you traded.</span>
+        </div>
+        <div class="cc-stats" id="tr-stats"></div>
+      </div>
+      <div class="cdb-body cc-list">
+        <div class="tr-edit hidden" id="tr-edit">
+          <div class="cdb-row">
+            <input type="date" id="tr-date" aria-label="Date" style="width:auto">
+            <input type="text" id="tr-note" placeholder="Note: where, who with… (optional)" autocomplete="off" maxlength="200" style="flex:1 1 200px">
+          </div>
+          <div class="tr-sides">
+          <div>
+            <span class="l">You gave</span>
+            <div class="picker">
+              <input type="search" id="tr-gave-search" placeholder="Add from Card Counter, or search any card…" autocomplete="off">
+              <div class="suggest tr-suggest hidden" id="tr-gave-suggest"></div>
+            </div>
+            <div id="tr-gave-cards"></div>
+            <label class="cc-paid">Cash<i><span>$</span><input type="number" id="tr-gave-cash" min="0" step="0.01" inputmode="decimal" placeholder="0.00"></i></label>
+          </div>
+          <div>
+            <span class="l">You got</span>
+            <div class="picker">
+              <input type="search" id="tr-got-search" placeholder="Search any card…" autocomplete="off">
+              <div class="suggest tr-suggest hidden" id="tr-got-suggest"></div>
+            </div>
+            <div id="tr-got-cards"></div>
+            <label class="cc-paid">Cash<i><span>$</span><input type="number" id="tr-got-cash" min="0" step="0.01" inputmode="decimal" placeholder="0.00"></i></label>
+          </div>
+          </div>
+          <div class="cc-nums tr-nums" id="tr-nums"></div>
+          <div class="cdb-row">
+            <label class="suffix" id="tr-counter-l" title="Takes the cards you gave out of Card Counter, and puts in any ETB promo you got with what it cost you"><input type="checkbox" id="tr-counter"><span id="tr-counter-t">Update Card Counter</span></label>
+            <span class="spacer"></span>
+            <button class="btn" id="tr-cancel">Cancel</button>
+            <button class="btn primary" id="tr-save">Save trade</button>
+          </div>
+        </div>
+        <div id="tr-list"></div>
+      </div>
     </div>
   </section>
 
