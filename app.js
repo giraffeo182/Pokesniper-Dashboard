@@ -5,7 +5,7 @@
  *   - Run: starts the scan workflow, shows its steps live, lists past runs
  *   - Reports: what each run found, read from the private repo's `results`
  *     branch: GitHub's runs (publish_results.py) and the PC's
- *     (sync_reports.py), the same list as the PC dashboard's Reports tab
+ *     (sync_reports.py), if a scan was run there
  *   - Cards / Settings / Schedule: edit cards.json, settings.json and the
  *     workflow's schedule, each saved as a commit on `main`. Cards also
  *     browses catalog/ (every set from Base Set on, built by
@@ -432,7 +432,7 @@ function renderRunCost() {
   if (e.target.closest(".tool") && /^rn-(etb|hunter|email|price|score|pct|bin|auc|new|hours|all)/.test(e.target.id || "")) syncRunForm();
 }));
 
-// Saved for every run, scheduled ones too, as on the PC: the ZIP, the
+// Saved for every run, scheduled ones too: the ZIP, the
 // languages and the ETB promos. A change saves a moment later, so a burst of
 // ticks is one commit; SV.want holds it until then.
 const SV = {want: null, note: "", timer: null};
@@ -1199,9 +1199,8 @@ async function saveCards(keys) {
 window.addEventListener("beforeunload", e => { if (Cd.pending.size || SC.dirty || ST.dirty || SV.timer) { e.preventDefault(); e.returnValue = ""; } });
 
 /* ------------------------------------------------------------------ presets */
-// Named groups of cards, kept in cards.json as "presets"; the PC dashboard
-// has the same code. Ticking one saves its cards straight away, as on the
-// PC: left for the Save button, a phone closed without it lost them all,
+// Named groups of cards, kept in cards.json as "presets".
+// Ticking one saves its cards straight away: left for the Save button, a phone closed without it lost them all,
 // and the tick looked done. Making, editing or deleting one saves too.
 const presetList = () => S.cfg?.presets || [];
 const presetCards = () => cardRows();
@@ -1454,7 +1453,7 @@ function mine() {
 // added by hand under a different key
 const rowFor = (c, m) => m.byKey.get(c.key) || m.byId.get(+c.id);
 
-// The same entry catalog.py's card_entry() writes: same label, same two searches
+// A catalog card as a cards.json entry: its label and two searches
 const NOTES_RX = /\(([^)]*)\)|\[([^\]]*)\]/g;
 const slugify = t => t.normalize("NFKD").replace(/[^\x00-\x7f]/g, "").toLowerCase().replace(/['’`.]/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
 const searchName = n => n.replace(NOTES_RX, "").replace(/\s+/g, " ").trim().toLowerCase();
@@ -1957,8 +1956,8 @@ $("#cs-off").onclick = () => {
 };
 
 /* ================================================================== CARD COUNTER */
-// The ETB promos you own, in collection.json on main. The PC dashboard's Card
-// Counter tab edits the same file (dashboard.py):
+// The ETB promos you own, in collection.json on main. Cardex syncs
+// the same file:
 //   {"show_pct": 80, "cards": [{"key": catalog key, "qty": 2, "paid": 11.38,
 //                               "copies": [12.76, 10]}]}
 // "copies" is what each copy cost, shipping included (null: not entered).
