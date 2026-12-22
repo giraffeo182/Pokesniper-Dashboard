@@ -536,8 +536,16 @@ input::placeholder { color: var(--faint); }
 /* trades: what you gave and got, each side's cards and cash */
 .tr-edit { padding: 12px; display: flex; flex-direction: column; gap: 12px; background: var(--panel-2); border-bottom: 1px solid var(--border); }
 .tr-row { padding: 12px; display: flex; flex-direction: column; gap: 10px; border-bottom: 1px solid var(--border); }
+.tr-fold { display: flex; align-items: center; gap: 10px; width: calc(100% + 24px); margin: -12px; padding: 12px; border: 0; background: none; color: var(--text); text-align: left; cursor: pointer; font: inherit; }
+.tr-row.open .tr-fold { margin-bottom: -10px; }
+.tr-fold:hover { background: var(--panel-2); }
+.tr-fold svg { width: 16px; height: 16px; flex: none; color: var(--muted); transition: transform .15s; }
+.tr-row.open .tr-fold svg { transform: rotate(90deg); }
+.tr-fold b { flex: none; font-weight: 600; }
+.tr-fold .what { flex: 1; min-width: 0; color: var(--muted); overflow-wrap: anywhere; }
+.tr-fold .won { flex: none; font-weight: 600; font-variant-numeric: tabular-nums; }
 .tr-top { display: flex; align-items: center; gap: 10px; }
-.tr-top b { flex: none; } .tr-top .hint { min-width: 0; overflow-wrap: anywhere; }
+.tr-top .hint { min-width: 0; overflow-wrap: anywhere; }
 .tr-sides { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px 24px; }
 .tr-sides > div { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .tr-sides .l { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
@@ -569,7 +577,12 @@ input::placeholder { color: var(--faint); }
   #cc-sort { flex: 1; }
   .tr-nums { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
-@media (max-width: 600px) { .tr-sides { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 600px) {
+  .tr-sides { grid-template-columns: minmax(0, 1fr); }
+  .tr-fold { flex-wrap: wrap; row-gap: 2px; }
+  .tr-fold .won { margin-left: auto; }
+  .tr-fold .what { order: 1; flex: 1 0 100%; padding-left: 26px; }
+}
 
 ::-webkit-scrollbar { width: 10px; height: 10px; }
 ::-webkit-scrollbar-thumb { background: var(--border-2); border-radius: 6px; border: 2px solid var(--panel); }
@@ -1071,6 +1084,8 @@ input::placeholder { color: var(--faint); }
         <div class="cdb-row">
           <button class="btn primary" id="tr-new">New trade</button>
           <span class="hint">Prices are kept as they were when you traded.</span>
+          <span class="spacer"></span>
+          <button class="btn ghost sm hidden" id="tr-all">Expand all</button>
         </div>
         <div class="cc-stats" id="tr-stats"></div>
       </div>

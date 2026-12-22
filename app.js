@@ -2323,7 +2323,7 @@ $("#cc-sort").onchange = e => {
 // market). Prices are kept as they were at the trade. "from": picked from Card Counter;
 // "counter": the trade changed Card Counter (took those out, put in the ETB
 // promos you got), and "copy" is the price that copy has or had in there.
-const TR = {rates: new Map(), was: new Map(), rating: false, data: null, error: "", loading: null, draft: store.get("tradeDraft", null), all: null, saving: false,
+const TR = {open: new Set(store.get("tradeOpen", [])), rates: new Map(), was: new Map(), rating: false, data: null, error: "", loading: null, draft: store.get("tradeDraft", null), all: null, saving: false,
             find: {gave: {hits: [], idx: 0, busy: false}, got: {hits: [], idx: 0, busy: false}}};
 const SIDES = ["gave", "got"];
 const trDay = iso => new Date(iso + "T12:00:00").toLocaleDateString([], {month: "short", day: "numeric", year: "numeric"});
@@ -2441,10 +2441,21 @@ const trRateRow = pct => `<div class="cdb-row" title="The share of market price 
       <span class="hint">Vendor took your cards at</span>
       <div class="seg">${[70, 80, 85, 90, 100].map(p => `<button data-rate="${p}" class="${p === pct ? "active" : ""}">${p === 100 ? "Full market" : p + "%"}</button>`).join("")}</div>
       <label class="suffix">or <input type="number" data-rate-in min="1" max="200" step="1" inputmode="decimal" value="${pct}" style="width:66px" aria-label="Vendor's rate, % of market"> %</label></div>`;
+// one side in a few words: "Tornadus, Pecharunt", "Naganadel & Guzzlord GX +5 more"
+function trShort(side) {
+  const names = side.cards.map(c => c.name.replace(/ \(.*/, "")), some = names.length > 3 ? names.slice(0, 2) : names;
+  return [some.join(", ") + (names.length > some.length ? ` +${names.length - some.length} more` : ""), side.cash > 0 ? `${money(side.cash)} cash` : ""].filter(Boolean).join(" + ");
+}
+// a line for each trade; tapping it opens the rest (TR.open, kept in this browser)
 function trRow(t) {
-  const x = trCalc(t);
-  return `<div class="tr-row" data-tr="${esc(t.id)}">
-    <div class="tr-top"><b>${esc(trDay(t.date))}</b><span class="hint">${esc(t.note || "")}</span><span class="spacer"></span>
+  const x = trCalc(t), open = TR.open.has(t.id);
+  const head = `<button class="tr-fold" data-tr-fold aria-expanded="${open}">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg>
+      <b>${esc(trDay(t.date))}</b><span class="what">${esc(trShort(t.gave))} → ${esc(trShort(t.got))}</span>
+      <span class="won" title="Profit: market value you got, minus what you had paid">${signed(x.ahead)}</span></button>`;
+  if (!open) return `<div class="tr-row" data-tr="${esc(t.id)}">${head}</div>`;
+  return `<div class="tr-row open" data-tr="${esc(t.id)}">${head}
+    <div class="tr-top"><span class="hint">${esc(t.note || "")}</span><span class="spacer"></span>
       <button class="btn ghost sm" data-tr-edit>Edit</button><button class="btn ghost sm" data-tr-del>Delete</button></div>
     <div class="tr-sides">
       <div><span class="l">You gave</span>${t.gave.cards.map(c => trLine(c, "gave")).join("")}${trCashLine(t.gave.cash)}</div>
@@ -2474,6 +2485,8 @@ function renderTrades() {
     return;
   }
   renderTradeStats();
+  $("#tr-all").classList.toggle("hidden", TR.data.length < 2);
+  $("#tr-all").textContent = TR.data.every(t => TR.open.has(t.id)) ? "Collapse all" : "Expand all";
   patch($("#tr-list"), TR.data.filter(t => t.id !== TR.draft?.id).map(trRow).join("") ||
     (TR.draft ? "" : `<div class="empty"><div>No trades yet.<br><span class="muted">New trade: pick what you gave from Card Counter, then what you got.</span></div></div>`));
 }
@@ -2715,9 +2728,20 @@ $("#tr-cancel").onclick = () => {
   if ((trOld() || trHas(d.gave) || trHas(d.got)) && !confirm(trOld() ? "Leave this trade as it was?" : "Throw this trade away?")) return;
   trClose();
 };
+const trFolds = () => { store.set("tradeOpen", [...TR.open]); renderTrades(); };
+$("#tr-all").onclick = () => {
+  const all = (TR.data || []).map(t => t.id);
+  TR.open = new Set(all.every(id => TR.open.has(id)) ? [] : all);
+  trFolds();
+};
 $("#tr-list").addEventListener("click", e => {
   const t = TR.data?.find(x => x.id === e.target.closest("[data-tr]")?.dataset.tr);
   if (!t) return;
+  if (e.target.closest("[data-tr-fold]")) {
+    if (!TR.open.delete(t.id)) TR.open.add(t.id);
+    trFolds();
+    return $$("#tr-list [data-tr]").find(r => r.dataset.tr === t.id)?.querySelector("[data-tr-fold]").focus({preventScroll: true});
+  }
   if (e.target.closest("[data-tr-edit]")) {
     if (TR.draft && !confirm("Throw away the trade you're writing?")) return;
     trOpen(t);
