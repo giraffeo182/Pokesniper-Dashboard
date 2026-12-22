@@ -1892,7 +1892,7 @@ async function renderCardDetail() {
       <div class="cd-note">${rule}</div>
       <div class="cd-actions">
         <button class="btn ${on ? "" : "primary"}" id="cd-hunt">${act}</button>
-        <button class="btn" id="cd-own" title="${own ? "See it in Card Counter" : "Add it to Card Counter: the cards you own, with what you paid"}">${own ? `In Card Counter · ${own.qty}` : "+ Card Counter"}</button>
+        ${isEtb(c.key) ? `<button class="btn" id="cd-own" title="${own ? "See it in Card Counter" : "Add it to Card Counter: the ETB promos you own, with what you paid"}">${own ? `In Card Counter · ${own.qty}` : "+ Card Counter"}</button>` : ""}
         <a class="btn ghost" href="https://www.tcgplayer.com/product/${esc(c.id)}" target="_blank" rel="noopener">TCGplayer ↗</a>
         <span class="spacer"></span>
         <button class="btn ghost icon" id="cd-prev" title="Previous card (←)" ${i > 0 ? "" : "disabled"}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M15 6l-6 6 6 6"/></svg></button>
@@ -1914,7 +1914,7 @@ $("#cd").addEventListener("click", e => {
   if (e.target.closest("#cd-next")) return stepCard(1);
   if (e.target.closest("#cd-own")) {
     const c = CD.card;
-    if (ccOwned(c.key)) { closeCard(); show("counter"); return loadCounter().then(() => ccFocus(c.key, "qty")); }
+    if (ccOwned(c.key)) { closeCard(); show("counter"); return loadCounter().then(() => ccFocus(c.key)); }
     return ccAdd({...c, _set: c._set || CAT.bySlug.get(cdSlug(c))?.name}, false).then(renderCardDetail);
   }
   if (e.target.closest("#cd-hunt")) {
@@ -1957,18 +1957,43 @@ $("#cs-off").onclick = () => {
 };
 
 /* ================================================================== CARD COUNTER */
-// The cards you own, in collection.json on main. The PC dashboard's Card
+// The ETB promos you own, in collection.json on main. The PC dashboard's Card
 // Counter tab edits the same file (dashboard.py):
-//   {"show_pct": 80, "cards": [{"key": catalog key, "qty": 2, "paid": 12.5}]}
-// "paid" is per copy, shipping included. Names, sets and today's market
-// prices come from the catalog; a card show dealer would likely pay market
-// x show_pct. Newest added first in the file.
+//   {"show_pct": 80, "cards": [{"key": catalog key, "qty": 2, "paid": 11.38,
+//                               "copies": [12.76, 10]}]}
+// "copies" is what each copy cost, shipping included (null: not entered).
+// Names, sets and today's market prices come from the catalog; a card show
+// dealer would likely pay market x show_pct. Newest added first in the file.
+// Cardex keeps every other card you own in there too: others counts them, and
+// a save leaves them alone.
 // info: key -> {card: the catalog's card, set: its set's name}
-const CC = {data: null, error: "", loading: null, info: new Map(), sort: store.get("ccSort", "added"),
-            hits: [], idx: 0, flat: null, src: null, timer: null, saving: false, again: false, note: ""};
+// removed: taken out here since the last save
+const CC = {data: null, others: 0, removed: new Set(), error: "", loading: null, info: new Map(), sort: store.get("ccSort", "added"),
+            hits: [], idx: 0, flat: null, all: [], timer: null, saving: false, again: false, note: ""};
 const ccPct = () => (CC.data?.show_pct ?? 80) / 100;
 const ccOwned = key => (CC.data?.cards || []).find(c => c.key === key);
 const cents = v => Math.round(v * 100) / 100;
+// A saved card, with what each copy cost (null: not entered). qty and paid
+// (the average) are worked out from the copies; an older file has only those.
+const MAX_COPIES = 999;
+function ccSet(c, copies) {
+  const known = copies.filter(v => v != null);
+  return Object.assign(c, {copies, qty: copies.length,
+    paid: known.length ? cents(known.reduce((t, v) => t + v, 0) / known.length) : null});
+}
+function ccCopiesOf(c) {
+  const price = v => v == null || v === "" || !(+v >= 0) ? null : +v;
+  if (Array.isArray(c.copies) && c.copies.length) return c.copies.slice(0, MAX_COPIES).map(price);
+  return Array(Math.min(MAX_COPIES, Math.max(1, Math.floor(+c.qty) || 1))).fill(price(c.paid));
+}
+// The ETB promos: the Pokemon Center stamped versions in the two promo sets
+const ETB_SETS = ["me-promo", "promo"];
+const isEtb = key => /-pokemon-center(-exclusive)?(-me)?-promo$/.test(key);
+// "Destined Rivals ETB", from promos.json; the promo set's name if it's not there yet
+function etbSet(c, set) {
+  const p = S.promos.find(p => p.key === `${c.name.replace(/ \(.*/, "")} #${catNum(c)}`);
+  return p ? p.set + " ETB" : set || "";
+}
 const XMARK = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>`;
 function signed(v) {
   if (v == null) return "—";
@@ -1983,12 +2008,14 @@ function ccCard(o) {
 }
 function ccCalc(c) {
   const show = c.market != null ? cents(c.market * ccPct()) : null;
-  const paid = c.paid != null ? c.paid * c.qty : null;
-  return {show, paid,
+  // profit is on the copies with a price paid; the rest are counted as missing it
+  const known = c.copies.filter(v => v != null), n = known.length;
+  const paid = n ? known.reduce((t, v) => t + v, 0) : null;
+  return {show, paid, unpaid: c.qty - n,
     value: c.market != null ? c.market * c.qty : null,
     showValue: show != null ? show * c.qty : null,
-    gain: show != null && paid != null ? show * c.qty - paid : null,
-    mgain: c.market != null && paid != null ? c.market * c.qty - paid : null};
+    gain: show != null && n ? show * n - paid : null,
+    mgain: c.market != null && n ? c.market * n - paid : null};
 }
 async function loadCounter() {
   if (CC.data) return CC.data;
@@ -1996,9 +2023,10 @@ async function loadCounter() {
     try {
       const text = await getRaw("collection.json", "main").catch(e => { if (e.status === 404) return ""; throw e; });
       const d = text ? JSON.parse(text) : {};
-      CC.data = {show_pct: num(d.show_pct) ?? 80,
-        cards: (Array.isArray(d.cards) ? d.cards : []).filter(c => c && typeof c.key === "string")
-          .map(c => ({key: c.key, qty: Number.isInteger(+c.qty) && +c.qty >= 0 ? +c.qty : 1, paid: num(c.paid)}))};
+      const all = (Array.isArray(d.cards) ? d.cards : []).filter(c => c && typeof c.key === "string");
+      const etb = all.filter(c => isEtb(c.key));
+      CC.others = all.length - etb.length;
+      CC.data = {show_pct: num(d.show_pct) ?? 80, cards: etb.map(c => ccSet({key: c.key}, ccCopiesOf(c)))};
       CC.error = "";
     } catch (e) {
       CC.error = e.message;
@@ -2027,23 +2055,30 @@ async function ccLookup() {
 function ccNums(c) {
   const x = ccCalc(c), pct = Math.round(ccPct() * 1000) / 10;
   const profit = c.paid == null ? `<span class="sub">Enter what you paid</span>`
-    : x.gain == null ? "<b>—</b>" : `<b>${signed(x.gain)}</b><span class="sub">at market ${signed(x.mgain)}</span>`;
+    : x.gain == null ? "<b>—</b>" : `<b>${signed(x.gain)}</b><span class="sub">at market ${signed(x.mgain)}</span>${x.unpaid ? `<span class="sub">${x.unpaid} with no price paid</span>` : ""}`;
   return `<div title="TCGplayer market price, Near Mint"><span class="l">Market each</span><b>${money(c.market)}</b></div>
     <div class="show" title="What a card show dealer would likely pay: market × ${pct}%"><span class="l">Card show each</span><b>${money(x.show)}</b></div>
     <div title="Market price × how many you have"><span class="l">Total value</span><b>${money(x.value)}</b>${c.qty > 1 && x.showValue != null ? `<span class="sub">show ${money(x.showValue)}</span>` : ""}</div>
-    <div title="Selling every copy at the card show price, minus what you paid for them"><span class="l">Profit at a show</span>${profit}</div>`;
+    <div title="Selling at the card show price, minus what you paid. Copies with no price paid aren't counted."><span class="l">Profit at a show</span>${profit}</div>`;
 }
+// one price box per copy
+function ccCopies(c) {
+  const many = c.copies.length > 1;
+  return c.copies.map((v, i) => `<span class="cc-copy"><label class="cc-paid" title="What you paid for ${many ? "this copy" : "it"}, shipping included"><span>$</span><input type="number" min="0" step="0.01" inputmode="decimal" placeholder="0.00" value="${v ?? ""}" data-copy="${i}" aria-label="What you paid for copy ${i + 1}"></label>${
+    many ? `<button class="cc-x" data-copy-del="${i}" title="Take out this copy" aria-label="Take out copy ${i + 1}">${XMARK}</button>` : ""}</span>`).join("")
+    + `<button class="btn ghost sm" data-copy-add title="Got another one? Add it with what that one cost">+ Add another</button>`;
+}
+const ccSum = c => c.qty > 1 && c.paid != null ? `${money(ccCalc(c).paid)} total · ${money(c.paid)} average` : "";
 function ccRow(c) {
   const img = c.id ? `<img loading="lazy" src="${tcgImg(c.id)}" alt="">` : `<div class="noimg"></div>`;
-  const sub = [c.number, c.set, c.variant].filter(Boolean).map(esc).join(" · ");
+  const sub = [c.number, etbSet(c, c.set)].filter(Boolean).map(esc).join(" · ");
   const link = c.id ? `${sub ? " · " : ""}<a href="https://www.tcgplayer.com/product/${esc(c.id)}" target="_blank" rel="noopener">TCGplayer ↗</a>` : "";
   return `<div class="cc-row" data-cc="${esc(c.key)}">${img}
     <div class="cc-main">
-      <div class="cc-name">${esc(c.found === null ? "Loading…" : c.name)}${c.found === false ? ` <span class="tag" title="This card isn't in the catalog any more, so it has no price">not found</span>` : ""}</div>
+      <div class="cc-name">${esc(c.found === null ? "Loading…" : c.name)}${c.qty > 1 ? ` <span class="tag">×${c.qty}</span>` : ""}${c.found === false ? ` <span class="tag" title="This card isn't in the catalog any more, so it has no price">not found</span>` : ""}</div>
       <div class="cc-sub">${sub}${link}</div>
       <div class="cc-edit">
-        <span class="cc-qty"><button data-qty="-1" title="One fewer" aria-label="One fewer">−</button><input type="number" min="1" step="1" inputmode="numeric" value="${c.qty}" data-f="qty" aria-label="How many you have"><button data-qty="1" title="One more" aria-label="One more">+</button></span>
-        <label class="cc-paid" title="What you paid for one copy on eBay, shipping included. Bought copies at different prices? Put the average."><span>$</span><input type="number" min="0" step="0.01" inputmode="decimal" placeholder="0.00" value="${c.paid ?? ""}" data-f="paid" aria-label="What you paid for one">paid each</label>
+        <span class="cc-lead">Paid</span>${ccCopies(c)}<span class="cc-lead" data-sum>${ccSum(c)}</span>
       </div>
     </div>
     <div class="cc-nums" data-nums>${ccNums(c)}</div>
@@ -2066,19 +2101,19 @@ function renderCounterStats() {
   let copies = 0, paid = 0, value = 0, show = 0, gain = 0, mgain = 0, noPaid = 0, noMarket = 0, compared = 0;
   for (const c of cards) {
     const x = ccCalc(c);
-    copies += c.qty;
-    if (x.paid != null) paid += x.paid; else noPaid++;
+    copies += c.qty; noPaid += x.unpaid;
+    if (x.paid != null) paid += x.paid;
     if (x.value != null) { value += x.value; show += x.showValue; } else noMarket++;
-    if (x.gain != null) { gain += x.gain; mgain += x.mgain; compared++; }
+    if (x.gain != null) { gain += x.gain; mgain += x.mgain; compared += c.qty - x.unpaid; }
   }
   const stat = (label, v, sub, cls = "") => `<div class="cc-stat ${cls}"><div class="l">${label}</div><div class="v">${v}</div><div class="s">${sub}</div></div>`;
   patch($("#cc-stats"), cards.length ? [
-    stat("Cards", copies.toLocaleString(), `${cards.length.toLocaleString()} different`),
+    stat("ETB promos", copies.toLocaleString(), `${cards.length.toLocaleString()} different`),
     stat("Paid", money(paid), noPaid ? `${plural(noPaid, "card")} with no price paid yet` : "on eBay, all copies"),
     stat("Market value", money(value), noMarket ? `${plural(noMarket, "card")} with no market price` : "TCGplayer, Near Mint"),
     stat(`At a card show (${pct}%)`, money(show), "what a dealer would likely pay", "show"),
     stat("Profit at a show", compared ? signed(gain) : "—",
-      compared ? `at market ${signed(mgain)}${compared < cards.length ? ` · ${compared} of ${cards.length} cards` : ""}` : "enter what you paid to see it"),
+      compared ? `at market ${signed(mgain)}${compared < copies ? ` · ${compared} of ${copies} cards` : ""}` : "enter what you paid to see it"),
   ].join("") : "");
 }
 function renderCounter() {
@@ -2091,14 +2126,15 @@ function renderCounter() {
   const pct = Math.round(ccPct() * 1000) / 10;
   if (document.activeElement !== $("#cc-pct")) $("#cc-pct").value = pct;
   $("#cc-sort").value = CC.sort;
+  $("#cc-others").textContent = CC.others ? `${plural(CC.others, "other card")} you own ${CC.others === 1 ? "is" : "are"} in Cardex. Only ETB promos show here.` : "";
   renderCounterStats();
   // mid-edit (typing a price), only the numbers redraw, so the box keeps its place
-  if ($("#cc-rows").contains(document.activeElement)) {
+  if (document.activeElement?.matches("#cc-rows input")) {
     for (const row of $$("#cc-rows [data-cc]")) { const c = ccOwned(row.dataset.cc); if (c) $("[data-nums]", row).innerHTML = ccNums(ccCard(c)); }
     return;
   }
   patch($("#cc-rows"), ccSorted().map(ccRow).join("") ||
-    `<div class="empty"><div>No cards yet.<br><span class="muted">Search above for a card you own, then put in what you paid and how many you have.</span></div></div>`);
+    `<div class="empty"><div>No ETB promos yet.<br><span class="muted">Search above for one you own, then put in what you paid.</span></div></div>`);
 }
 function ccSaving(text, bad) {
   const el = $("#cc-saving");
@@ -2111,16 +2147,26 @@ function ccSave(note = "Card Counter") {
   ccSaving("Saving…");
   CC.timer = setTimeout(ccFlush, 1500);
 }
+// This page's cards laid over GitHub's copy: a card there that this page
+// neither has nor took out stays, like the ones only Cardex shows
+function ccMerge(text, cards, removed) {
+  const saved = (text ? JSON.parse(text).cards : null) || [], mine = new Map(cards.map(c => [c.key, c]));
+  const have = new Set(saved.map(c => c.key));
+  return [...cards.filter(c => !have.has(c.key)),
+          ...saved.filter(c => mine.has(c.key) || !removed.includes(c.key)).map(c => mine.get(c.key) || c)];
+}
 async function ccFlush() {
   clearTimeout(CC.timer); CC.timer = null;
   if (!CC.data) return;
   if (CC.saving) { CC.again = true; return; }       // one at a time; the latest goes next
-  const body = {show_pct: CC.data.show_pct, cards: CC.data.cards.map(c => ({key: c.key, qty: c.qty, paid: c.paid}))};
+  const pct = CC.data.show_pct, removed = [...CC.removed];
+  const cards = CC.data.cards.map(({key, qty, paid, copies}) => ({key, qty, paid, copies}));
   const note = CC.note || "Card Counter";
   CC.note = ""; CC.saving = true;
   try {
-    // this page's list is the whole list: the PC's Card Counter saves the same way
-    await saveFile("collection.json", () => JSON.stringify(body, null, 2) + "\n", `Dashboard: ${note}`);
+    await saveFile("collection.json", text => JSON.stringify({show_pct: pct, cards: ccMerge(text, cards, removed)}, null, 2) + "\n",
+      `Dashboard: ${note}`);
+    for (const k of removed) CC.removed.delete(k);
     if (!CC.timer && !CC.again) ccSaving("Saved to GitHub");
   } catch (e) {
     if (e.status !== 401) toast("Couldn't save Card Counter", e.message, "bad");
@@ -2131,60 +2177,73 @@ async function ccFlush() {
   }
 }
 document.addEventListener("visibilitychange", () => { if (document.hidden && CC.timer) ccFlush(); });
-function ccFocus(key, field) {
-  const row = $$("#cc-rows [data-cc]").find(t => t.dataset.cc === key);
+const ccRowOf = key => $$("#cc-rows [data-cc]").find(t => t.dataset.cc === key);
+// copy: the price box to put the cursor in, if any
+function ccFocus(key, copy) {
+  const row = ccRowOf(key);
   if (!row) return;
   row.scrollIntoView({block: "nearest"});
   row.classList.remove("flash"); void row.offsetWidth; row.classList.add("flash");
-  const el = $(`[data-f="${field}"]`, row);
+  const el = copy != null && $(`[data-copy="${copy}"]`, row);
   if (el) { el.focus({preventScroll: true}); el.select(); }
+}
+// another copy of a card you have, ready for its price
+function ccAddCopy(c) {
+  if (c.qty >= MAX_COPIES) return;
+  ccSet(c, [...c.copies, null]);
+  const row = ccRowOf(c.key);
+  if (row) row.outerHTML = ccRow(ccCard(c));
+  renderCounterStats(); ccSave(`add another ${ccCard(c).name}`);
+  ccFocus(c.key, c.qty - 1);
 }
 // c: a catalog card (with _set); focus: jump to its row afterwards
 async function ccAdd(c, focus = true) {
   if (!CC.data) await loadCounter();
   if (!CC.data) return toast("Couldn't load Card Counter", CC.error, "bad");
   const have = ccOwned(c.key);
-  if (have) {
-    toast("Already in Card Counter", `You have ${have.qty}. Change the quantity on its row.`);
-    if (focus) ccFocus(c.key, "qty");
-    return;
-  }
+  if (have) return ccAddCopy(have);
   const card = CAT.ready.get(setOfKey(c.key))?.cards.find(x => x.key === c.key) || c;
-  CC.info.set(c.key, {card, set: c._set || CAT.bySlug.get(setOfKey(c.key))?.name || ""});
-  CC.data.cards.unshift({key: c.key, qty: 1, paid: null});
+  CC.info.set(c.key, {card, set: c._promos || c._set || CAT.bySlug.get(setOfKey(c.key))?.name || ""});
+  CC.data.cards.unshift(ccSet({key: c.key}, [null]));
+  CC.removed.delete(c.key);
   if (S.view === "counter") renderCounter();
   ccSave(`add ${c.name}`);
-  if (focus) ccFocus(c.key, "paid");
+  if (focus) ccFocus(c.key, 0);
   else toast("Added to Card Counter", c.name, "good");
 }
 
-// --- adding: search every set, like the Cards tab's search
+// --- adding: search the ETB promos, or pick from all of them
 const ccSearch = $("#cc-search"), ccSug = $("#cc-suggest");
 async function ccFind() {
   const q = foldName(ccSearch.value.trim());
-  if (q.length < 2) { CC.hits = []; return ccSug.classList.add("hidden"); }
-  if (!CC.flat) { ccSug.innerHTML = `<div class="muted" style="cursor:default">Loading every set…</div>`; ccSug.classList.remove("hidden"); }
-  await catalogReady();
-  const sets = await loadAllSets();
-  if (CC.src !== sets || !CC.flat) { CC.src = sets; CC.flat = sets.filter(Boolean).flatMap(d => d.cards.map(c => ({...c, _set: d.name}))); }
-  if (foldName(ccSearch.value.trim()) !== q) return;     // typed on meanwhile
+  if (!CC.flat) {
+    ccSug.innerHTML = `<div class="muted" style="cursor:default">Loading the ETB promos…</div>`; ccSug.classList.remove("hidden");
+    await catalogReady();
+    const sets = await loadSets(ETB_SETS);
+    const flat = sets.filter(Boolean).flatMap(d => d.cards.filter(c => isEtb(c.key))
+      .sort((a, b) => catNum(b) - catNum(a)).map(c => ({...c, _set: etbSet(c, d.name), _promos: d.name})));
+    CC.all = flat;
+    if (sets.every(Boolean)) CC.flat = flat;               // else try again next time
+    else if (!flat.length) return ccSug.innerHTML = `<div class="muted" style="cursor:default">Couldn't load the ETB promos. Try again in a moment.</div>`;
+    if (foldName(ccSearch.value.trim()) !== q) return;     // typed on meanwhile
+  }
   const words = q.split(/\s+/);
-  // names starting with what was typed first, then the regular printings
-  const rank = c => (foldName(c.name).startsWith(words[0]) ? 0 : 2) + (c.variant ? 1 : 0);
-  CC.hits = CC.flat.filter(c => { const t = foldName([c.name, c.number, c.rarity, c.variant || "", c._set].join(" ")); return words.every(w => t.includes(w)); })
-    .sort((a, b) => rank(a) - rank(b)).slice(0, 40);
+  // names starting with what was typed first; with nothing typed, every promo, newest first
+  const rank = c => foldName(c.name).startsWith(words[0]) ? 0 : 1;
+  CC.hits = CC.all.filter(c => { const t = foldName([c.name, c.number, c._set, c._promos].join(" ")); return words.every(w => t.includes(w)); })
+    .sort((a, b) => rank(a) - rank(b));
   CC.idx = 0;
   ccSuggest();
 }
 function ccSuggest() {
-  if (!ccSearch.value.trim()) return ccSug.classList.add("hidden");
+  if (document.activeElement !== ccSearch) return ccSug.classList.add("hidden");       // left meanwhile
   ccSug.innerHTML = CC.hits.length ? CC.hits.map((c, i) => {
     const have = ccOwned(c.key);
     return `<div class="cc-hit ${i === CC.idx ? "on" : ""}" data-cc-pick="${i}">
       <img loading="lazy" src="${tcgImg(c.id)}" alt="">
-      <span class="t"><b>${esc(c.name)}</b><small>${[c.number, c._set, c.variant].filter(Boolean).map(esc).join(" · ")}</small></span>
-      ${have ? `<span class="tag">have ${have.qty}</span>` : ""}<span class="mk">${money(c.market)}</span></div>`;
-  }).join("") : `<div class="muted" style="cursor:default">No card matches “${esc(ccSearch.value)}”</div>`;
+      <span class="t"><b>${esc(c.name)}</b><small>${[c.number, c._set].filter(Boolean).map(esc).join(" · ")}</small></span>
+      ${have ? `<span class="tag" title="Picking it adds another copy">have ${have.qty}</span>` : ""}<span class="mk">${money(c.market)}</span></div>`;
+  }).join("") : `<div class="muted" style="cursor:default">No ETB promo matches “${esc(ccSearch.value)}”</div>`;
   ccSug.classList.remove("hidden");
   $(".cc-hit.on", ccSug)?.scrollIntoView({block: "nearest"});
 }
@@ -2202,45 +2261,41 @@ ccSearch.addEventListener("keydown", e => {
   else if (e.key === "Enter") { ccPick(CC.idx); e.preventDefault(); }
   else if (e.key === "Escape") ccSug.classList.add("hidden");
 });
-ccSearch.addEventListener("focus", () => { if (CC.hits.length) ccSuggest(); });
+ccSearch.addEventListener("focus", ccFind);
 ccSearch.addEventListener("blur", () => setTimeout(() => ccSug.classList.add("hidden"), 150));
 ccSug.addEventListener("mousedown", e => { const d = e.target.closest("[data-cc-pick]"); if (d) { e.preventDefault(); ccPick(+d.dataset.ccPick); } });
 
 // --- editing a row: only its own numbers redraw, so typing isn't interrupted
 const ccRowCard = el => { const row = el.closest("[data-cc]"); return row && [row, ccOwned(row.dataset.cc)]; };
-const ccRedraw = (row, c) => { $("[data-nums]", row).innerHTML = ccNums(ccCard(c)); renderCounterStats(); };
+const ccRedraw = (row, c) => { $("[data-nums]", row).innerHTML = ccNums(ccCard(c)); $("[data-sum]", row).textContent = ccSum(ccCard(c)); renderCounterStats(); };
 $("#cc-rows").addEventListener("input", e => {
-  const f = e.target.dataset.f, hit = f && ccRowCard(e.target);
+  const i = e.target.dataset.copy, hit = i != null && ccRowCard(e.target);
   if (!hit || !hit[1]) return;
-  const [row, c] = hit, v = e.target.value.trim();
-  if (f === "qty") {
-    const n = parseInt(v, 10);
-    if (!(n >= 1)) return;
-    c.qty = n;
-  } else {
-    const n = v === "" ? null : parseFloat(v);
-    if (n != null && !(n >= 0)) return;
-    c.paid = n == null ? null : cents(n);
-  }
+  const [row, c] = hit, v = e.target.value.trim(), n = v === "" ? null : parseFloat(v);
+  if (n != null && !(n >= 0)) return;
+  ccSet(c, c.copies.map((old, j) => j === +i ? (n == null ? null : cents(n)) : old));
   ccRedraw(row, c); ccSave();
 });
-// left blank or nonsense: back to what it was
+// nonsense: back to what it was
 $("#cc-rows").addEventListener("change", e => {
-  const hit = e.target.dataset.f && ccRowCard(e.target);
-  if (hit && hit[1]) e.target.value = e.target.dataset.f === "qty" ? hit[1].qty : hit[1].paid ?? "";
+  const i = e.target.dataset.copy, hit = i != null && ccRowCard(e.target);
+  if (hit && hit[1]) e.target.value = hit[1].copies[+i] ?? "";
 });
+$("#cc-rows").addEventListener("keydown", e => { if (e.key === "Enter" && e.target.dataset.copy != null) e.target.blur(); });
 $("#cc-rows").addEventListener("click", e => {
   const hit = ccRowCard(e.target);
   if (!hit || !hit[1]) return;
-  const [row, c] = hit, b = e.target.closest("[data-qty]");
-  if (b) {
-    c.qty = Math.max(1, c.qty + +b.dataset.qty);
-    $('[data-f="qty"]', row).value = c.qty;
-    ccRedraw(row, c); ccSave();
+  const [row, c] = hit, del = e.target.closest("[data-copy-del]"), name = ccCard(c).name;
+  if (e.target.closest("[data-copy-add]")) return ccAddCopy(c);
+  if (del) {
+    const i = +del.dataset.copyDel, paid = c.copies[i];
+    if (paid != null && !confirm(`Take out the ${name} you paid ${money(paid)} for?`)) return;
+    ccSet(c, c.copies.filter((_, j) => j !== i));
+    row.outerHTML = ccRow(ccCard(c)); renderCounterStats(); ccSave();
   } else if (e.target.closest("[data-cc-del]")) {
-    const name = ccCard(c).name;
     if (!confirm(`Take ${name}${c.qty > 1 ? ` (all ${c.qty})` : ""} out of Card Counter?`)) return;
     CC.data.cards = CC.data.cards.filter(x => x !== c);
+    CC.removed.add(c.key);
     renderCounter(); ccSave(`take out ${name}`);
   }
 });

@@ -490,7 +490,7 @@ input::placeholder { color: var(--faint); }
 .pfoot { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 6px; margin-top: 4px; font-size: 12px; color: var(--muted); }
 .set-title img.mon { height: 52px; width: 52px; max-width: none; }
 
-/* card counter: the cards you own, what you paid vs market and card show price */
+/* card counter: the ETB promos you own, what you paid vs market and card show price */
 #cc-picker { flex: 1 1 320px; min-width: 0; }
 #cc-suggest { max-height: 380px; }
 #cc-suggest .cc-hit { justify-content: flex-start; align-items: center; }
@@ -516,11 +516,13 @@ input::placeholder { color: var(--faint); }
 .cc-name { font-weight: 600; }
 .cc-sub { font-size: 12px; color: var(--muted); }
 .cc-sub a { text-decoration: none; white-space: nowrap; }
-.cc-edit { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 2px; }
-.cc-qty { display: inline-flex; align-items: center; border: 1px solid var(--border-2); border-radius: 7px; background: var(--panel-2); }
-.cc-qty button { border: 0; background: none; width: 32px; padding: 5px 0; cursor: pointer; color: var(--muted); font-size: 16px; line-height: 1; }
-.cc-qty button:hover { color: var(--text); }
-.cc-qty input[type=number] { width: 44px; text-align: center; border: 0; border-radius: 0; background: none; padding: 5px 0; -moz-appearance: textfield; }
+.cc-edit { display: flex; align-items: center; gap: 6px 10px; flex-wrap: wrap; margin-top: 2px; }
+.cc-lead { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.cc-lead:empty { display: none; }
+.cc-copy { display: inline-flex; align-items: center; }
+.cc-x { border: 0; background: none; padding: 9px 7px; cursor: pointer; color: var(--faint); line-height: 0; border-radius: 6px; }
+.cc-x:hover { color: var(--bad); }
+.cc-x svg { width: 13px; height: 13px; }
 .cc-paid { position: relative; display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
 .cc-paid > span { position: absolute; left: 8px; top: 50%; transform: translateY(-50%); color: var(--faint); pointer-events: none; font-size: 14px; }
 .cc-paid input[type=number] { width: 92px; padding-left: 18px; text-align: right; -moz-appearance: textfield; }
@@ -1006,7 +1008,7 @@ input::placeholder { color: var(--faint); }
       <div class="cdb-head">
         <div class="cdb-row">
           <div class="picker" id="cc-picker">
-            <input type="search" id="cc-search" placeholder="Add a card you own: search by name, number, set…" autocomplete="off">
+            <input type="search" id="cc-search" placeholder="Add an ETB promo you own: search by name, number, set…" autocomplete="off">
             <div class="suggest hidden" id="cc-suggest"></div>
           </div>
           <label class="suffix" for="cc-pct" title="Card show dealers usually pay a share of market price. Every card's card show price is market × this.">Card show price
@@ -1027,6 +1029,7 @@ input::placeholder { color: var(--faint); }
           <button class="btn sm" data-refresh-prices title="Fetch today's TCGplayer market prices now. Free, no eBay calls; takes a minute or two on GitHub. TCGplayer's numbers only change once a day (about 4pm Eastern), so clicking again before then changes nothing.">Refresh prices</button>
         </div>
         <div class="cc-stats" id="cc-stats"></div>
+        <div class="hint" id="cc-others"></div>
       </div>
       <div class="cdb-body"><div class="cc-list" id="cc-rows"></div></div>
     </div>
