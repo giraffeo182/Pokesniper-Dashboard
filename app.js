@@ -2334,7 +2334,7 @@ const SCHED_RE = /(  # --- schedule start ---\r?\n)([\s\S]*?)(  # --- schedule e
 const EVERY = [2, 3, 4, 6, 8, 12, 24];
 /* "Every hour" isn't GitHub's schedule: the always-on server starts those
    runs, while settings.json has "hourly_hunter": true (hourly_hunter.py) */
-const HOURLY = {ok: true, paused: false, hourly: true, every: 1, startLocal: 0, minute: 7, hoursUtc: [...Array(24).keys()], crons: []};
+const HOURLY = {ok: true, paused: false, hourly: true, every: 1, startLocal: 0, minute: 0, hoursUtc: [...Array(24).keys()], crons: []};
 const curSchedule = () => S.settings?.hourly_hunter === true ? HOURLY : parseSchedule(S.yml);
 
 function expandHours(h) {
@@ -2389,7 +2389,7 @@ function nextRun(sch) {
 }
 function runsPerDay(sch) { return !sch.ok || sch.paused ? 0 : sch.hoursUtc ? sch.hoursUtc.length : 6; }
 function describeEvery(sch) {
-  if (sch.hourly) return "Every hour, at 7 past";
+  if (sch.hourly) return "Every hour, on the hour";
   const first = localTimes(sch).sort((a, b) => a.getHours() * 60 + a.getMinutes() - (b.getHours() * 60 + b.getMinutes()))[0];
   return sch.every === 24 ? `Once a day at ${fmtClock(first)}` : `Every ${sch.every} hours, from ${fmtClock(first)}`;
 }
@@ -2495,7 +2495,7 @@ $("#sc-save").onclick = async () => {
       S.settings = JSON.parse(s.text); S.settingsSha = s.sha; ST.dirty = false;
     }
     SC.dirty = false;
-    toast("Schedule saved", every === 1 ? "The server starts a run at 7 past every hour." : every ? "GitHub can take a few minutes to pick up a new schedule." : "Automatic runs are off until you pick a schedule.", "good");
+    toast("Schedule saved", every === 1 ? "The server starts a run every hour, on the hour." : every ? "GitHub can take a few minutes to pick up a new schedule." : "Automatic runs are off until you pick a schedule.", "good");
   } catch (e) {
     if (e.status !== 401) toast("Couldn't save the schedule", e.message, "bad");
   } finally {
