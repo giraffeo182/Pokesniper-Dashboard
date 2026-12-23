@@ -1227,16 +1227,19 @@ async function turnCards(keys, on) {
   const flip = keys.filter(k => have.has(k));
   if (flip.length) setEnabled(flip, on); else renderCards();
 }
-async function putPresets(list, note) {
+// off: cards to turn off in the same save
+async function putPresets(list, note, off = []) {
   const btn = $("#pe-save");
   if (btn) btn.disabled = true;
   try {
     const r = await saveFile("cards.json", text => {
       const cfg = JSON.parse(text);
       if (list.length) cfg.presets = list; else delete cfg.presets;
+      for (const c of cfg.cards) if (off.includes(c.key)) c.enabled = false;
       return JSON.stringify(cfg, null, 2) + "\n";
     }, "Dashboard: " + note);
     S.cfg = JSON.parse(r.text); S.cfgSha = r.sha;
+    for (const k of off) { Cd.pending.delete(k); Cd.adds.delete(k); }
   } catch (e) {
     if (e.status !== 401) toast("Couldn't save", e.message, "bad");
     return false;
@@ -1303,7 +1306,7 @@ function renderPresets() {
       ${PE.i >= 0 ? `<button class="btn danger sm" id="pe-delete">Delete</button>` : ""}
       <button class="btn sm" id="pe-cancel">Cancel</button>
       <button class="btn primary sm" id="pe-save">Save preset</button>
-      <span class="hint pe-help">Pick cards below: selecting one adds it to the preset or takes it out. Browse sets and Pokémon, search and filter as usual. The card count shows just the cards in it.</span>`;
+      <span class="hint pe-help">Pick cards below: selecting one adds it to the preset or takes it out. A card you take out stops being hunted when you save. Browse sets and Pokémon, search and filter as usual. The card count shows just the cards in it.</span>`;
     const n = PE.keys.size;
     $("#pe-count").textContent = `${n} card${n === 1 ? "" : "s"} in it`;
     return;
@@ -1348,6 +1351,13 @@ function stopPreset() {
   if (CS.mode === "preset") CS.mode = "sets";
   renderCards();
 }
+// Cards taken out of preset i that are being hunted: they stop being hunted
+// when it's saved, except ones also in another preset that's ticked.
+function presetDropped(list, i, keys, on = cardsOn()) {
+  const gone = list[i].cards.filter(k => !keys.has(k) && on.get(k));
+  const keep = new Set(list.filter((q, j) => j !== i && presetState(q, on).full).flatMap(q => q.cards));
+  return {off: gone.filter(k => !keep.has(k)), kept: gone.filter(k => keep.has(k))};
+}
 async function savePreset() {
   const name = $("#pe-name").value.trim().replace(/\s+/g, " ");
   if (!name) { toast("Give the preset a name"); return $("#pe-name").focus(); }
@@ -1356,8 +1366,15 @@ async function savePreset() {
     return toast("Name taken", `There's already a preset called ${name}.`, "bad");
   const cards = [...PE.keys];
   if (!cards.length) return toast("Pick some cards", "Select the cards this preset should turn on.");
+  const {off, kept} = PE.i >= 0 ? presetDropped(presetList(), PE.i, PE.keys) : {off: [], kept: []};
   if (PE.i >= 0) list[PE.i] = {name, cards}; else list.push({name, cards});
-  if (await putPresets(list, `${PE.i >= 0 ? "edit" : "add"} preset ${name}`)) stopPreset();
+  const note = `${PE.i >= 0 ? "edit" : "add"} preset ${name}` + (off.length ? `, turn off ${plural(off.length, "card")}` : "");
+  if (!await putPresets(list, note, off)) return;
+  const label = keys => { const by = new Map(cardRows().map(c => [c.key, `${c.name} ${c.number}`]));
+    return keys.slice(0, 5).map(k => by.get(k) || k).join(", ") + (keys.length > 5 ? ` +${keys.length - 5} more` : ""); };
+  if (off.length) toast(`${plural(off.length, "card")} turned off`, `No longer hunted: ${label(off)}.`, "good");
+  if (kept.length) toast(`${plural(kept.length, "card")} kept on`, `Also in another preset that's ticked: ${label(kept)}.`);
+  stopPreset();
 }
 async function deletePreset() {
   const list = presetList().map(p => ({name: p.name, cards: [...p.cards]}));
