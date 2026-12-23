@@ -2941,10 +2941,11 @@ const PU = {importError: "", data: null, error: "", loading: null, draft: store.
 const STEPS = [["ordered", "Ordered"], ["shipped", "Shipped"], ["transit", "In transit"], ["out", "Out for delivery"], ["delivered", "Delivered"]];
 const NO_SET = "No set";
 const puSetOf = c => c.set || NO_SET;
-// the heading a card goes under: the two Black & White sets together, the
-// stamped ETB promos together, the other promos too, and the rest by set
+// the heading a card goes under: the stamped ETB promos together, the two Black
+// & White sets with the promos that go with them, other promos, the rest by set
+const PU_BW_PROMO = /^(thundurus-209|tornadus-210|gothitelle-211|reuniclus-212)-promo$/;
 const PU_STAMPED = "Stamped promos", PU_BW = "Black Bolt / White Flare", PU_PROMOS = "Other promos";
-const puGroupOf = c => isEtb(c.key || "") ? PU_STAMPED : /^(black bolt|white flare)$/i.test(c.set || "") ? PU_BW : /\bpromos?\b/i.test(c.set || "") ? PU_PROMOS : puSetOf(c);
+const puGroupOf = c => isEtb(c.key || "") ? PU_STAMPED : PU_BW_PROMO.test(c.key || "") || /^(black bolt|white flare)$/i.test(c.set || "") ? PU_BW : /\bpromos?\b/i.test(c.set || "") ? PU_PROMOS : puSetOf(c);
 // what's picked in the set box is a heading, or one of the sets under it
 const puIn = c => !PU.set || puGroupOf(c) === PU.set || puSetOf(c) === PU.set;
 const puStage = p => !p.ship ? "delivered" : STEPS.reduce((s, [k]) => p.steps[k] ? k : s, "ordered");
