@@ -2933,14 +2933,20 @@ $("#tr-list").addEventListener("keydown", e => { if (e.key === "Enter" && e.targ
 // last one there is where it is now. "carrier": "" = told from the number.
 // "counter": the ETB promos went into Card Counter, "copy" being the price there.
 // Ones ebay_purchases.py brought in have "ebay": the order's id, a card's "title":
-// its listing's, and "about": delivered by about then, for mail eBay can't follow.
+// its listing's, and "item": the listing's number, and "about": delivered by about then, for mail eBay can't follow.
 // Beside "purchases": "skip", orders deleted here so they don't come back, and
 // "import_error" when eBay has to be signed in to again.
 const PU = {importError: "", data: null, error: "", loading: null, draft: store.get("puDraft", null), filled: null, saving: false, busy: 0, chain: Promise.resolve(),
-            open: new Set(store.get("puOpen", [])), set: "", stage: "", hits: [], idx: 0, finding: false};
+            open: new Set(store.get("puOpen", [])), shut: new Set(store.get("puShut", [])), by: store.get("puBy", "set"), set: "", stage: "", hits: [], idx: 0, finding: false};
 const STEPS = [["ordered", "Ordered"], ["shipped", "Shipped"], ["transit", "In transit"], ["out", "Out for delivery"], ["delivered", "Delivered"]];
 const NO_SET = "No set";
 const puSetOf = c => c.set || NO_SET;
+// the heading a card goes under: the two Black & White sets together, the
+// stamped ETB promos together, the other promos too, and the rest by set
+const PU_STAMPED = "Stamped promos", PU_BW = "Black Bolt / White Flare", PU_PROMOS = "Other promos";
+const puGroupOf = c => isEtb(c.key || "") ? PU_STAMPED : /^(black bolt|white flare)$/i.test(c.set || "") ? PU_BW : /\bpromos?\b/i.test(c.set || "") ? PU_PROMOS : puSetOf(c);
+// what's picked in the set box is a heading, or one of the sets under it
+const puIn = c => !PU.set || puGroupOf(c) === PU.set || puSetOf(c) === PU.set;
 const puStage = p => !p.ship ? "delivered" : STEPS.reduce((s, [k]) => p.steps[k] ? k : s, "ordered");
 const puDay = iso => new Date(iso + "T12:00:00").toLocaleDateString([], {month: "short", day: "numeric"});
 
@@ -3061,14 +3067,15 @@ function puTrackRow(p) {
       <a class="btn sm" href="${esc(t.url)}" target="_blank" rel="noopener noreferrer">${esc(t.text)} ↗</a><button class="btn ghost sm" data-pu-copy>Copy number</button></div>`
     : puStage(p) === "delivered" ? "" : `<div class="cdb-row"><input type="text" data-pu-track placeholder="Paste the tracking number…" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="60" aria-label="Tracking number" style="flex:0 1 320px"></div>`;
 }
-function puRow(p) {
-  const x = puCalc(p), open = PU.open.has(p.id), stage = puStage(p);
-  const names = p.cards.map(c => c.name.replace(/ \(.*/, "")), some = names.length > 3 ? names.slice(0, 2) : names;
-  const share = puShare(p), label = STEPS.find(([k]) => k === stage)[1];
+// group: the heading it's under, where it shows that heading's cards of the order
+function puRow(p, group) {
+  const x = puCalc(p), open = PU.open.has(p.id), stage = puStage(p), mine = c => puIn(c) && (!group || puGroupOf(c) === group);
+  const names = p.cards.filter(mine).map(c => c.name.replace(/ \(.*/, "")), some = names.length > 3 ? names.slice(0, 2) : names;
+  const share = puShare(p, mine), label = STEPS.find(([k]) => k === stage)[1];
   const head = `<button class="tr-fold" data-pu-fold aria-expanded="${open}">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg>
-      <b>${esc(trDay(p.date))}</b><span class="what">${esc(some.join(", ") + (names.length > some.length ? ` +${names.length - some.length} more` : ""))}${stage === "delivered" ? "" : ` <span class="tag warn">${label}</span>`}</span>
-      <span class="won" title="${share === x.total ? "What it cost, shipping and tax included" : `This set's part of a ${money(x.total)} order`}">${money(share)}</span></button>`;
+      <b>${esc(trDay(p.date))}</b><span class="what">${esc(some.join(", ") + (names.length > some.length ? ` +${names.length - some.length} more` : ""))}${stage === "delivered" ? "" : ` <span class="tag warn">${label}</span>`}${share === x.total ? "" : ` <small>part of a ${money(x.total)} order</small>`}</span>
+      <span class="won" title="${share === x.total ? "What it cost, shipping and tax included" : "This set's part of the order, shipping and tax included"}">${money(share)}</span></button>`;
   if (!open) return `<div class="tr-row" data-pu="${esc(p.id)}">${head}</div>`;
   const line = (c, i) => `<div class="tr-line">${c.id ? `<img loading="lazy" src="${tcgImg(c.id)}" alt="">` : `<div class="noimg"></div>`}<div><b${c.title ? ` title="${esc(c.title)}"` : ""}>${esc(c.name)}</b>
       <small>${[c.number, c.set].filter(Boolean).map(esc).join(" · ")}</small>
@@ -3080,10 +3087,32 @@ function puRow(p) {
     <div class="pu-items">${p.cards.map(line).join("")}</div>
     <div class="hint">${p.extra ? `Cards ${money(x.total - p.extra)} + shipping and tax ${money(p.extra)} = ` : "Total "}<b>${money(x.total)}</b>${x.missing ? ` · ${plural(x.missing, "item")} with no price` : ""}</div></div>`;
 }
-// what a purchase cost, or with a set picked, that set's part of it
-function puShare(p) {
+// what a purchase's cards that count came to: all of them, or the picked set's
+function puShare(p, counts = puIn) {
   const x = puCalc(p);
-  return PU.set ? cents(p.cards.reduce((t, c, i) => t + (puSetOf(c) === PU.set ? x.cost[i] : 0), 0)) : x.total;
+  return p.cards.every(counts) ? x.total : cents(p.cards.reduce((t, c, i) => t + (counts(c) ? x.cost[i] : 0), 0));
+}
+// the purchases under a heading for each set, the one you spent the most on first
+function puGroups(list) {
+  const groups = new Map();
+  for (const p of list) {
+    const cost = puCalc(p).cost, here = new Set();
+    p.cards.forEach((c, i) => {
+      if (!puIn(c)) return;
+      const name = puGroupOf(c), g = groups.get(name) || {name, n: 0, sum: 0, rows: []};
+      g.n++; g.sum += cost[i];
+      if (!here.has(name)) { here.add(name); g.rows.push(p); }
+      groups.set(name, g);
+    });
+  }
+  return [...groups.values()].sort((a, b) => (a.name === NO_SET) - (b.name === NO_SET) || b.sum - a.sum);
+}
+function puGroup(g) {
+  const shut = PU.shut.has(g.name);
+  return `<section class="pu-group${shut ? "" : " open"}" data-group="${esc(g.name)}"><h3><button class="tr-fold" data-pu-group aria-expanded="${!shut}">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg>
+      <b>${esc(g.name)}</b><span class="what">${plural(g.n, "item")}</span><span class="won">${money(g.sum)}</span></button></h3>
+    ${shut ? "" : g.rows.map(p => puRow(p, g.name)).join("")}</section>`;
 }
 const puOnWay = p => puStage(p) !== "delivered";
 function renderPurchases(force) {
@@ -3096,23 +3125,28 @@ function renderPurchases(force) {
     patch($("#pu-list"), PU.error ? `<div class="empty">Couldn't load your purchases: ${esc(PU.error)}</div>` : `<div class="empty"><div class="muted">Loading…</div></div>`);
     return;
   }
-  // every set you've bought from, with what you've spent on it
-  const sets = new Map();
-  for (const p of PU.data) { const x = puCalc(p); p.cards.forEach((c, i) => { const s = sets.get(puSetOf(c)) || {n: 0, sum: 0}; s.n++; s.sum += x.cost[i]; sets.set(puSetOf(c), s); }); }
-  if (PU.set && !sets.has(PU.set)) PU.set = "";
-  patch($("#pu-set"), `<option value="">All sets</option>` + [...sets].sort((a, b) => a[0].localeCompare(b[0]))
-    .map(([name, s]) => `<option value="${esc(name)}">${esc(name)} (${money(s.sum)})</option>`).join(""));
+  // every heading, with what you've spent on it, and the sets it's made of when there are two
+  const sets = new Map(), add = (m, k, v) => m.set(k, (m.get(k) || 0) + v);
+  for (const p of PU.data) { const x = puCalc(p); p.cards.forEach((c, i) => {
+    const g = sets.get(puGroupOf(c)) || {sum: 0, sets: new Map()};
+    g.sum += x.cost[i]; add(g.sets, puSetOf(c), x.cost[i]); sets.set(puGroupOf(c), g);
+  }); }
+  if (PU.set && !PU.data.some(p => p.cards.some(puIn))) PU.set = "";
+  const option = (name, sum, pad = "") => `<option value="${esc(name)}">${pad}${esc(name)} (${money(sum)})</option>`, az = m => [...m].sort((a, b) => a[0].localeCompare(b[0]));
+  patch($("#pu-set"), `<option value="">All sets</option>` + az(sets).map(([name, g]) => option(name, g.sum)
+    + (name === PU_BW && g.sets.size > 1 ? az(g.sets).map(([n, v]) => option(n, v, "\u00a0\u00a0\u00a0")).join("") : "")).join(""));
   $("#pu-set").value = PU.set;
-  const inSet = PU.data.filter(p => !PU.set || p.cards.some(c => puSetOf(c) === PU.set)), way = inSet.filter(puOnWay);
+  const inSet = PU.data.filter(p => p.cards.some(puIn) || !p.cards.length), way = inSet.filter(puOnWay);
+  for (const b of $$("#pu-by button")) b.classList.toggle("active", b.dataset.by === PU.by);
   for (const b of $$("#pu-stage button")) b.classList.toggle("active", b.dataset.stage === PU.stage);
   $("#pu-way").textContent = way.length ? ` (${way.length})` : "";
   $("#pu-tools").classList.toggle("hidden", !PU.data.length);
   $("#pu-import").classList.toggle("hidden", !PU.importError);
   const list = inSet.filter(p => !PU.stage || puOnWay(p) === (PU.stage === "way"));
 
-  const sum = L => L.reduce((t, p) => t + puShare(p), 0), items = L => L.reduce((t, p) => t + p.cards.filter(c => !PU.set || puSetOf(c) === PU.set).length, 0);
+  const sum = L => cents(L.reduce((t, p) => t + puShare(p), 0)), items = L => L.reduce((t, p) => t + p.cards.filter(puIn).length, 0);
   const n = items(list), total = sum(list), month = trToday().slice(0, 7), now = list.filter(p => p.date.startsWith(month));
-  const noPrice = list.reduce((t, p) => t + p.cards.filter(c => c.paid == null && (!PU.set || puSetOf(c) === PU.set)).length, 0);
+  const noPrice = list.reduce((t, p) => t + p.cards.filter(c => c.paid == null && puIn(c)).length, 0);
   const stat = (label, v, sub, cls = "") => `<div class="cc-stat ${cls}"><div class="l">${label}</div><div class="v">${v}</div><div class="s">${sub}</div></div>`;
   patch($("#pu-stats"), PU.data.length ? [
     stat("Total spent", money(total), noPrice ? `${plural(noPrice, "item")} with no price` : PU.set ? `on ${esc(PU.set)}, shipping and tax included` : "shipping and tax included", "show"),
@@ -3121,7 +3155,8 @@ function renderPurchases(force) {
     stat("On the way", way.length.toLocaleString(), way.length ? `${money(sum(way))} worth` : "nothing being shipped"),
   ].join("") : "");
   if (!force && document.activeElement?.matches("#pu-list input")) return;       // typing a number in
-  patch($("#pu-list"), list.filter(p => p.id !== d?.id).map(puRow).join("") ||
+  const rows = list.filter(p => p.id !== d?.id);
+  patch($("#pu-list"), (PU.by === "set" ? puGroups(rows).map(puGroup) : rows.map(p => puRow(p))).join("") ||
     (d ? "" : `<div class="empty"><div>${PU.data.length ? "Nothing here with these filters." : `No purchases yet.<br><span class="muted">Add purchase: pick the cards you bought, then what you paid.</span>`}</div></div>`));
 }
 
@@ -3277,14 +3312,20 @@ $("#pu-cancel").onclick = () => {
 };
 $("#pu-set").onchange = e => { PU.set = e.target.value; renderPurchases(); };
 $("#pu-stage").addEventListener("click", e => { const b = e.target.closest("[data-stage]"); if (b) { PU.stage = b.dataset.stage; renderPurchases(); } });
+$("#pu-by").addEventListener("click", e => { const b = e.target.closest("[data-by]"); if (b) { PU.by = b.dataset.by; store.set("puBy", PU.by); renderPurchases(); } });
 const puRowOf = el => PU.data?.find(p => p.id === el.closest("[data-pu]")?.dataset.pu);
 $("#pu-list").addEventListener("click", e => {
-  const p = puRowOf(e.target), step = e.target.closest("[data-step]")?.dataset.step;
+  const p = puRowOf(e.target), step = e.target.closest("[data-step]")?.dataset.step, group = e.target.closest("[data-group]")?.dataset.group;
+  if (e.target.closest("[data-pu-group]")) {
+    if (!PU.shut.delete(group)) PU.shut.add(group);
+    store.set("puShut", [...PU.shut]); renderPurchases(true);
+    return $$("#pu-list [data-group]").find(s => s.dataset.group === group)?.querySelector("[data-pu-group]").focus({preventScroll: true});
+  }
   if (!p) return;
   if (e.target.closest("[data-pu-fold]")) {
     if (!PU.open.delete(p.id)) PU.open.add(p.id);
     store.set("puOpen", [...PU.open]); renderPurchases(true);
-    return $$("#pu-list [data-pu]").find(r => r.dataset.pu === p.id)?.querySelector("[data-pu-fold]").focus({preventScroll: true});
+    return $$("#pu-list [data-pu]").find(r => r.dataset.pu === p.id && r.closest("[data-group]")?.dataset.group === group)?.querySelector("[data-pu-fold]").focus({preventScroll: true});
   }
   if (e.target.closest("[data-pu-edit]")) {
     if (PU.draft && !confirm("Throw away the purchase you're writing?")) return;
