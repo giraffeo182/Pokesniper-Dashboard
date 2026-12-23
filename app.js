@@ -3068,7 +3068,7 @@ function puTrackRow(p) {
       <a class="btn sm" href="${esc(t.url)}" target="_blank" rel="noopener noreferrer">${esc(t.text)} ↗</a><button class="btn ghost sm" data-pu-copy>Copy number</button></div>`
     : puStage(p) === "delivered" ? "" : `<div class="cdb-row"><input type="text" data-pu-track placeholder="Paste the tracking number…" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="60" aria-label="Tracking number" style="flex:0 1 320px"></div>`;
 }
-// group: the heading it's under, where it shows that heading's cards of the order
+// group: the set heading it's under, where it shows that heading's cards of the order
 function puRow(p, group) {
   const x = puCalc(p), open = PU.open.has(p.id), stage = puStage(p), mine = c => puIn(c) && (!group || puGroupOf(c) === group);
   const names = p.cards.filter(mine).map(c => c.name.replace(/ \(.*/, "")), some = names.length > 3 ? names.slice(0, 2) : names;
@@ -3093,27 +3093,30 @@ function puShare(p, counts = puIn) {
   const x = puCalc(p);
   return p.cards.every(counts) ? x.total : cents(p.cards.reduce((t, c, i) => t + (counts(c) ? x.cost[i] : 0), 0));
 }
-// the purchases under a heading for each set, the one you spent the most on first
-function puGroups(list) {
+// the purchases under a heading for each month, newest first, or for each set,
+// the one you spent the most on first
+const puMonth = ym => new Date(ym + "-15T12:00:00").toLocaleDateString([], {month: "long", year: "numeric"});
+function puGroups(list, by = "set") {
   const groups = new Map();
   for (const p of list) {
     const cost = puCalc(p).cost, here = new Set();
     p.cards.forEach((c, i) => {
       if (!puIn(c)) return;
-      const name = puGroupOf(c), g = groups.get(name) || {name, n: 0, sum: 0, rows: []};
+      const name = by === "month" ? p.date.slice(0, 7) : puGroupOf(c), g = groups.get(name) || {name, n: 0, sum: 0, rows: []};
       g.n++; g.sum += cost[i];
       if (!here.has(name)) { here.add(name); g.rows.push(p); }
       groups.set(name, g);
     });
   }
+  if (by === "month") return [...groups.values()].sort((a, b) => b.name.localeCompare(a.name));
   return [...groups.values()].sort((a, b) => (a.name === NO_SET) - (b.name === NO_SET) || b.sum - a.sum);
 }
-function puGroup(g) {
+function puGroup(g, by) {
   const shut = PU.shut.has(g.name);
   return `<section class="pu-group${shut ? "" : " open"}" data-group="${esc(g.name)}"><h3><button class="tr-fold" data-pu-group aria-expanded="${!shut}">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg>
-      <b>${esc(g.name)}</b><span class="what">${plural(g.n, "item")}</span><span class="won">${money(g.sum)}</span></button></h3>
-    ${shut ? "" : g.rows.map(p => puRow(p, g.name)).join("")}</section>`;
+      <b>${esc(by === "month" ? puMonth(g.name) : g.name)}</b><span class="what">${plural(g.n, "item")}</span><span class="won">${money(g.sum)}</span></button></h3>
+    ${shut ? "" : g.rows.map(p => puRow(p, by === "set" ? g.name : "")).join("")}</section>`;
 }
 const puOnWay = p => puStage(p) !== "delivered";
 function renderPurchases(force) {
@@ -3157,7 +3160,7 @@ function renderPurchases(force) {
   ].join("") : "");
   if (!force && document.activeElement?.matches("#pu-list input")) return;       // typing a number in
   const rows = list.filter(p => p.id !== d?.id);
-  patch($("#pu-list"), (PU.by === "set" ? puGroups(rows).map(puGroup) : rows.map(p => puRow(p))).join("") ||
+  patch($("#pu-list"), (PU.by === "date" ? rows.map(p => puRow(p)) : puGroups(rows, PU.by).map(g => puGroup(g, PU.by))).join("") ||
     (d ? "" : `<div class="empty"><div>${PU.data.length ? "Nothing here with these filters." : `No purchases yet.<br><span class="muted">Add purchase: pick the cards you bought, then what you paid.</span>`}</div></div>`));
 }
 
